@@ -1,6 +1,6 @@
 import { getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import { getFirestore, initializeFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 
 const firebaseConfig = {
@@ -27,5 +27,12 @@ if (missingFirebaseVariables.length > 0) {
 export const firebaseEnabled = true;
 export const firebaseApp = getApps()[0] ?? initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
-export const db = getFirestore(firebaseApp);
+export const db = (() => {
+  try {
+    return initializeFirestore(firebaseApp, { ignoreUndefinedProperties: true });
+  } catch {
+    // Hot reload sırasında mevcut Firestore örneğini yeniden kullan.
+    return getFirestore(firebaseApp);
+  }
+})();
 export const storage = getStorage(firebaseApp);

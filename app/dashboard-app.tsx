@@ -54,7 +54,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
 import type { AppSession } from "./auth-gate";
 import { db } from "../lib/firebase";
 
@@ -445,6 +445,7 @@ const staffRoles: StaffRole[] = [
   "Satış Uzmanı",
 ];
 const assignableRoles: StaffRole[] = [
+  "Yazılımcı",
   "İçerik Paylaşım Uzmanı",
   "Tasarım Uzmanı",
   "Blog Yazarı",
@@ -1504,14 +1505,17 @@ function EmployeesPage() {
 function RolesPage({
   roles,
   setRoles,
+  onSave,
   team,
 }: {
   roles: RoleDefinition[];
   setRoles: React.Dispatch<React.SetStateAction<RoleDefinition[]>>;
+  onSave: (roles: RoleDefinition[]) => Promise<void>;
   team: TeamMember[];
 }) {
   const [role, setRole] = useState(roles[0]?.name || "Firma Sahibi");
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const selected = roles.find((item) => item.name === role) || roles[0];
   const togglePermission = (module: string, action: string) => {
     if (!selected || selected.name === "Firma Sahibi") return;
@@ -1530,12 +1534,21 @@ function RolesPage({
         </div>
         <button
           className="primary"
-          onClick={() => {
-            setSaved(true);
-            window.setTimeout(() => setSaved(false), 1800);
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              await onSave(roles);
+              setSaved(true);
+              window.setTimeout(() => setSaved(false), 1800);
+            } catch (error) {
+              window.alert(`Roller kaydedilemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+            } finally {
+              setSaving(false);
+            }
           }}
         >
-          <ShieldCheck size={18} /> {saved ? "Kaydedildi ✓" : "Değişiklikleri Kaydet"}
+          <ShieldCheck size={18} /> {saving ? "Kaydediliyor…" : saved ? "Kaydedildi ✓" : "Değişiklikleri Kaydet"}
         </button>
       </div>
       <div className="roles-layout">
@@ -3163,20 +3176,33 @@ function TeamMemberModal({
   roles: string[];
 }) {
   const [selectedRoles, setSelectedRoles] = useState<string[]>(member ? memberRoles(member) : [roles[0] || "Video Editör"]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedRoles.length) { alert("En az bir rol seçmelisiniz."); return; }
     const f = new FormData(e.currentTarget);
-    await onSave({
-      id: member?.id || Date.now(),
-      name: String(f.get("name")),
-      email: String(f.get("email")),
-      phone: String(f.get("phone") || ""),
-      role: selectedRoles[0],
-      roles: selectedRoles,
-      active: String(f.get("status")) === "Aktif",
-    });
-    onClose();
+    setSaving(true);
+    setError("");
+    try {
+      await onSave({
+        id: member?.id || Date.now(),
+        name: String(f.get("name")).trim(),
+        email: String(f.get("email")).trim().toLowerCase(),
+        phone: String(f.get("phone") || "").trim(),
+        role: selectedRoles[0],
+        roles: selectedRoles,
+        active: String(f.get("status")) === "Aktif",
+      });
+      onClose();
+    } catch (reason) {
+      const code = String((reason as { code?: string })?.code || "");
+      setError(code.includes("permission-denied")
+        ? "Kaydetme yetkisi reddedildi. Firestore kurallarını yayınladığınızdan ve firma sahibi hesabıyla giriş yaptığınızdan emin olun."
+        : `Çalışan kaydedilemedi: ${reason instanceof Error ? reason.message : "Bağlantınızı kontrol edip tekrar deneyin."}`);
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <div className="modal-backdrop">
@@ -3238,11 +3264,12 @@ function TeamMemberModal({
             </small>
           </span>
         </div>
+        {error && <div className="auth-error">{error}</div>}
         <footer>
           <button type="button" className="secondary" onClick={onClose}>
             Vazgeç
           </button>
-          <button type="submit" className="primary">Çalışanı Kaydet</button>
+          <button type="submit" className="primary" disabled={saving}>{saving ? "Kaydediliyor…" : "Çalışanı Kaydet"}</button>
         </footer>
       </form>
     </div>
@@ -3251,28 +3278,23 @@ function TeamMemberModal({
 
 function TeamManagementPage({
   team,
-  setTeam,
   tasks,
-  onInvite,
+  onSaveMember,
+  onToggleMember,
   roles,
   onRemove,
 }: {
   team: TeamMember[];
-  setTeam: React.Dispatch<React.SetStateAction<TeamMember[]>>;
   tasks: Task[];
-  onInvite: (member: TeamMember) => Promise<void>;
+  onSaveMember: (member: TeamMember, previous?: TeamMember) => Promise<void>;
+  onToggleMember: (member: TeamMember) => Promise<void>;
   roles: string[];
   onRemove: (member: TeamMember) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<TeamMember | undefined>();
   const save = async (member: TeamMember) => {
-    setTeam((xs) =>
-      xs.some((x) => x.id === member.id)
-        ? xs.map((x) => (x.id === member.id ? member : x))
-        : [member, ...xs],
-    );
-    await onInvite(member);
+    await onSaveMember(member, editing);
   };
   return (
     <>
@@ -3326,7 +3348,7 @@ function TeamManagementPage({
         />
       </div>
       <div className="team-role-grid">
-        {assignableRoles.map((role) => (
+        {roles.map((role) => (
           <article key={role}>
             <IconBox
               tone={
@@ -3406,20 +3428,26 @@ function TeamManagementPage({
                     <Edit3 /> Düzenle
                   </button>
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       const updated = { ...member, active: !member.active };
-                      setTeam((xs) => xs.map((x) => x.id === member.id ? updated : x));
-                      void onInvite(updated);
+                      try {
+                        await onToggleMember(updated);
+                      } catch (error) {
+                        window.alert(`Çalışan durumu kaydedilemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+                      }
                     }}
                   >
                     {member.active ? "Pasife Al" : "Aktifleştir"}
                   </button>
                   <button
                     className="danger-icon"
-                    onClick={() => {
+                    onClick={async () => {
                       if (!confirm(`${member.name} ekipten silinsin mi?`)) return;
-                      setTeam((xs) => xs.filter((x) => x.id !== member.id));
-                      void onRemove(member);
+                      try {
+                        await onRemove(member);
+                      } catch (error) {
+                        window.alert(`Çalışan silinemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+                      }
                     }}
                   >
                     <Trash2 />
@@ -3449,8 +3477,10 @@ function ClientModal({
 }: {
   client?: ClientCompany;
   onClose: () => void;
-  onSave: (client: ClientCompany) => void;
+  onSave: (client: ClientCompany) => void | Promise<void>;
 }) {
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [storyTimes, setStoryTimes] = useState(
     client?.storyTimes?.join(", ") || "10:00, 14:00, 19:00",
   );
@@ -3483,50 +3513,55 @@ function ClientModal({
   const [myBusinessEnabled, setMyBusinessEnabled] = useState(
     client?.myBusinessEnabled ?? (client?.monthlyGmbPosts || 0) > 0,
   );
-  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    onSave({
-      id: client?.id || Date.now(),
-      name: String(f.get("name")),
-      sector: String(f.get("sector")),
-      contact: String(f.get("contact")),
-      phone: String(f.get("phone")),
-      status: String(f.get("status")) as ClientCompany["status"],
-      metaAds,
-      googleAds,
-      videoShooting,
-      website,
-      myBusinessEnabled,
-      monthlyFee: Number(f.get("monthlyFee")),
-      dailyStories: Number(f.get("dailyStories")),
-      storyTimes: storyTimes
-        .split(",")
-        .map((x) => x.trim())
-        .filter(Boolean),
-      storyDays,
-      dailyVideoStories: Number(f.get("dailyVideoStories")),
-      videoStoryTimes: videoStoryTimes.split(",").map((x) => x.trim()).filter(Boolean),
-      videoStoryDays,
-      weeklyPosts: Number(f.get("weeklyPosts")),
-      postDays,
-      weeklyReels: Number(f.get("weeklyReels")),
-      reelDays,
-      weeklyBlogs: Number(f.get("weeklyBlogs")),
-      blogDays,
-      monthlyPostDesigns: Number(f.get("monthlyPostDesigns")),
-      monthlyStoryDesigns: Number(f.get("monthlyStoryDesigns")),
-      monthlyGmbPosts: myBusinessEnabled ? Number(f.get("monthlyGmbPosts")) : 0,
-      gmbDays,
-      adVideos: Number(f.get("adVideos")),
-      adVideoDays,
-      monthlyShoots: Number(f.get("monthlyShoots")),
-      usedShoots: client?.usedShoots || 0,
-      shootDate: String(f.get("shootDate") || ""),
-      notes: String(f.get("notes") || ""),
-      appointments: client?.appointments || [],
-    });
-    onClose();
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onSave({
+        id: client?.id || Date.now(),
+        name: String(f.get("name")).trim(),
+        sector: String(f.get("sector")).trim(),
+        contact: String(f.get("contact")).trim(),
+        phone: String(f.get("phone")).trim(),
+        status: String(f.get("status")) as ClientCompany["status"],
+        metaAds,
+        googleAds,
+        videoShooting,
+        website,
+        myBusinessEnabled,
+        monthlyFee: Number(f.get("monthlyFee")),
+        dailyStories: Number(f.get("dailyStories")),
+        storyTimes: storyTimes.split(",").map((x) => x.trim()).filter(Boolean),
+        storyDays,
+        dailyVideoStories: Number(f.get("dailyVideoStories")),
+        videoStoryTimes: videoStoryTimes.split(",").map((x) => x.trim()).filter(Boolean),
+        videoStoryDays,
+        weeklyPosts: Number(f.get("weeklyPosts")),
+        postDays,
+        weeklyReels: Number(f.get("weeklyReels")),
+        reelDays,
+        weeklyBlogs: Number(f.get("weeklyBlogs")),
+        blogDays,
+        monthlyPostDesigns: Number(f.get("monthlyPostDesigns")),
+        monthlyStoryDesigns: Number(f.get("monthlyStoryDesigns")),
+        monthlyGmbPosts: myBusinessEnabled ? Number(f.get("monthlyGmbPosts")) : 0,
+        gmbDays,
+        adVideos: Number(f.get("adVideos")),
+        adVideoDays,
+        monthlyShoots: Number(f.get("monthlyShoots")),
+        usedShoots: client?.usedShoots || 0,
+        shootDate: String(f.get("shootDate") || ""),
+        notes: String(f.get("notes") || "").trim(),
+        appointments: client?.appointments || [],
+      });
+      onClose();
+    } catch (error) {
+      setSaveError(`Firma kaydedilemedi: ${error instanceof Error ? error.message : "Firestore bağlantısını kontrol edin."}`);
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <div className="modal-backdrop">
@@ -3812,7 +3847,8 @@ function ClientModal({
           <button type="button" className="secondary" onClick={onClose}>
             Vazgeç
           </button>
-          <button type="submit" className="primary">Paketi Kaydet</button>
+          {saveError && <div className="auth-error">{saveError}</div>}
+          <button type="submit" className="primary" disabled={saving}>{saving ? "Kaydediliyor…" : "Paketi Kaydet"}</button>
         </footer>
       </form>
     </div>
@@ -4306,10 +4342,12 @@ function ServiceBadge({ active, label }: { active: boolean; label: string }) {
 function ClientCompaniesPageV2({
   clients,
   setClients,
+  onSaveClient,
   onCreateTasks,
 }: {
   clients: ClientCompany[];
   setClients: React.Dispatch<React.SetStateAction<ClientCompany[]>>;
+  onSaveClient: (client: ClientCompany) => Promise<void>;
   onCreateTasks: (client: ClientCompany) => void;
 }) {
   const [modal, setModal] = useState<"new" | "edit" | "appointment" | null>(
@@ -4330,12 +4368,7 @@ function ClientCompaniesPageV2({
     (s, c) => s + Math.max(0, (c.monthlyShoots || 0) - (c.usedShoots || 0)),
     0,
   );
-  const save = (row: ClientCompany) =>
-    setClients((xs) =>
-      xs.some((x) => x.id === row.id)
-        ? xs.map((x) => (x.id === row.id ? row : x))
-        : [row, ...xs],
-    );
+  const save = (row: ClientCompany) => onSaveClient(row);
   const changeShootQuota = (c: ClientCompany, n: number) =>
     setClients((xs) =>
       xs.map((x) =>
@@ -6075,9 +6108,13 @@ function SimplePage({ title, session }: { title: string; session: AppSession }) 
           <button
             className="primary"
             onClick={async () => {
-              await setDoc(doc(db, "users", session.uid), { name: profileName.trim() || session.name, phone: profilePhone, note: profileNote, updatedAt: serverTimestamp() }, { merge: true });
-              setSaved(true);
-              window.setTimeout(() => setSaved(false), 2000);
+              try {
+                await setDoc(doc(db, "users", session.uid), { name: profileName.trim() || session.name, phone: profilePhone, note: profileNote, updatedAt: serverTimestamp() }, { merge: true });
+                setSaved(true);
+                window.setTimeout(() => setSaved(false), 2000);
+              } catch (error) {
+                window.alert(`Profil kaydedilemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+              }
             }}
           >
             {saved ? "Kaydedildi ✓" : "Profili Kaydet"}
@@ -6150,9 +6187,13 @@ function SimplePage({ title, session }: { title: string; session: AppSession }) 
         <button
           className="primary"
           onClick={async () => {
-            await setDoc(doc(db, "users", session.uid), { preferences: { emailNotices }, updatedAt: serverTimestamp() }, { merge: true });
-            setSaved(true);
-            window.setTimeout(() => setSaved(false), 2000);
+            try {
+              await setDoc(doc(db, "users", session.uid), { preferences: { emailNotices }, updatedAt: serverTimestamp() }, { merge: true });
+              setSaved(true);
+              window.setTimeout(() => setSaved(false), 2000);
+            } catch (error) {
+              window.alert(`Ayarlar kaydedilemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+            }
           }}
         >
           {saved ? "Ayarlar Kaydedildi ✓" : "Ayarları Kaydet"}
@@ -6380,7 +6421,11 @@ export default function DashboardApp({
   const [notifications, setNotifications] = useState<TeamNotification[]>([]);
   const [cloudReady, setCloudReady] = useState(false);
   const [financeReady, setFinanceReady] = useState(session.role !== "owner");
+  const [syncError, setSyncError] = useState("");
+  const [syncSaving, setSyncSaving] = useState(false);
+  const [syncRetry, setSyncRetry] = useState(0);
   const lastCloudPayload = useRef("");
+  const lastFinancePayload = useRef("");
   const latestWorkWriteRef = useRef("");
   const manualWorkStatusRef = useRef<WorkStatus | null>(null);
   const clientFees = useRef<Record<number, number>>({});
@@ -6394,6 +6439,17 @@ export default function DashboardApp({
     setNewTaskDueDate(dueDate);
     setModal(true);
   };
+  const reportFirestoreError = useCallback((action: string, reason: unknown) => {
+    const code = String((reason as { code?: string })?.code || "");
+    const detail = reason instanceof Error ? reason.message : "Bilinmeyen bağlantı hatası";
+    const message = code.includes("permission-denied")
+      ? `${action} kaydedilemedi: Firestore erişim izni reddedildi. Güncel firestore.rules kurallarını yayınlayın.`
+      : code.includes("resource-exhausted") || detail.toLowerCase().includes("maximum size")
+        ? `${action} kaydedilemedi: Firestore belge boyutu sınırı aşıldı.`
+        : `${action} kaydedilemedi: ${detail}`;
+    console.error(message, reason);
+    setSyncError(message);
+  }, []);
   useEffect(() => {
     const stateRef = doc(db, "companies", session.companyId, "state", "dashboard");
     const stopState = onSnapshot(stateRef, (snapshot) => {
@@ -6403,11 +6459,11 @@ export default function DashboardApp({
           void setDoc(stateRef, {
             tasks: [], clients: [], leads: [], calls: [], team: [], notifications: [], workRecords: {},
             schemaVersion: 2, updatedAt: serverTimestamp(), updatedBy: session.uid,
-          });
+          }).catch((error) => reportFirestoreError("Dashboard başlangıcı", error));
           void setDoc(
             doc(db, "companies", session.companyId, "private", "finance"),
             { clientFees: {}, transactions: [], schemaVersion: 2, updatedAt: serverTimestamp() },
-          );
+          ).catch((error) => reportFirestoreError("Finans başlangıcı", error));
           return;
         }
         if (session.role === "owner" && data.multiRoleVersion !== 1) {
@@ -6420,7 +6476,7 @@ export default function DashboardApp({
             multiRoleVersion: 1,
             updatedAt: serverTimestamp(),
             updatedBy: session.uid,
-          }, { merge: true });
+          }, { merge: true }).catch((error) => reportFirestoreError("Rol geçişi", error));
           return;
         }
         if (session.role === "owner" && data.storyTaskMigrationVersion !== 1) {
@@ -6432,7 +6488,8 @@ export default function DashboardApp({
               ? { ...task, category: "İçerik", owner: contentOwner, title: task.title.replace(" · Story ", " · Görsel Story ") }
               : task,
           );
-          void setDoc(stateRef, { tasks: migratedTasks, storyTaskMigrationVersion: 1, updatedAt: serverTimestamp(), updatedBy: session.uid }, { merge: true });
+          void setDoc(stateRef, { tasks: migratedTasks, storyTaskMigrationVersion: 1, updatedAt: serverTimestamp(), updatedBy: session.uid }, { merge: true })
+            .catch((error) => reportFirestoreError("Görev geçişi", error));
           return;
         }
         if (session.role === "owner" && data.taskCloneCleanupVersion !== 3) {
@@ -6442,7 +6499,7 @@ export default function DashboardApp({
             taskCloneCleanupVersion: 3,
             updatedAt: serverTimestamp(),
             updatedBy: session.uid,
-          }, { merge: true });
+          }, { merge: true }).catch((error) => reportFirestoreError("Görev temizliği", error));
           return;
         }
         const sharedClients = (data.clients || []) as ClientCompany[];
@@ -6525,61 +6582,101 @@ export default function DashboardApp({
         setRoleDefinitions(payload.roleDefinitions);
       }
       setCloudReady(true);
+    }, (error) => {
+      setCloudReady(true);
+      reportFirestoreError("Dashboard verileri", error);
     });
     const stopPrivate = session.role === "owner" ? onSnapshot(
       doc(db, "companies", session.companyId, "private", "finance"),
       (snapshot) => {
         const finance = snapshot.data();
         clientFees.current = (finance?.clientFees || {}) as Record<number, number>;
-        setTransactions((finance?.transactions || []) as FinanceTransaction[]);
+        const remoteTransactions = (finance?.transactions || []) as FinanceTransaction[];
+        lastFinancePayload.current = JSON.stringify({
+          clientFees: clientFees.current,
+          transactions: remoteTransactions,
+        });
+        setTransactions(remoteTransactions);
         setFinanceReady(true);
         setClients((items) => items.map((client) => ({
           ...client,
           monthlyFee: clientFees.current[client.id] || client.monthlyFee || 0,
         })));
       },
+      (error) => {
+        setFinanceReady(true);
+        reportFirestoreError("Finans verileri", error);
+      },
     ) : () => {};
     return () => { stopState(); stopPrivate(); };
-  }, [session.companyId, session.role, session.uid]);
+  }, [reportFirestoreError, session.companyId, session.role, session.uid]);
   useEffect(() => {
     if (!cloudReady) return;
     const sharedClients = clients.map((client) => ({ ...client, monthlyFee: 0 }));
     const payload = { tasks, clients: sharedClients, leads, calls, team, notifications, roleDefinitions, captureRequest, schemaVersion: 2 };
     const serialized = JSON.stringify(payload);
     if (serialized === lastCloudPayload.current) return;
-    lastCloudPayload.current = serialized;
-    const timer = window.setTimeout(() => {
-      void setDoc(
-        doc(db, "companies", session.companyId, "state", "dashboard"),
-        { ...payload, updatedAt: serverTimestamp(), updatedBy: session.uid },
-        { merge: true },
-      );
-      if (session.role === "owner" && financeReady) {
-        void setDoc(
-          doc(db, "companies", session.companyId, "private", "finance"),
-          {
-            clientFees: Object.fromEntries(clients.map((client) => [client.id, client.monthlyFee])),
-            transactions,
-            updatedAt: serverTimestamp(),
-          },
+    const timer = window.setTimeout(async () => {
+      setSyncSaving(true);
+      try {
+        await setDoc(
+          doc(db, "companies", session.companyId, "state", "dashboard"),
+          { ...payload, updatedAt: serverTimestamp(), updatedBy: session.uid },
           { merge: true },
         );
+        lastCloudPayload.current = serialized;
+        setSyncError("");
+      } catch (error) {
+        lastCloudPayload.current = "";
+        reportFirestoreError("Dashboard değişiklikleri", error);
+      } finally {
+        setSyncSaving(false);
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [cloudReady, financeReady, tasks, clients, leads, calls, team, notifications, roleDefinitions, captureRequest, transactions, session.companyId, session.uid, session.role]);
+  }, [calls, captureRequest, clients, cloudReady, leads, notifications, reportFirestoreError, roleDefinitions, session.companyId, session.uid, syncRetry, tasks, team]);
+  useEffect(() => {
+    if (!financeReady || session.role !== "owner") return;
+    const payload = {
+      clientFees: Object.fromEntries(clients.map((client) => [client.id, Number(client.monthlyFee || 0)])),
+      transactions,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastFinancePayload.current) return;
+    const timer = window.setTimeout(async () => {
+      setSyncSaving(true);
+      try {
+        await setDoc(
+          doc(db, "companies", session.companyId, "private", "finance"),
+          { ...payload, updatedAt: serverTimestamp(), updatedBy: session.uid },
+          { merge: true },
+        );
+        lastFinancePayload.current = serialized;
+        clientFees.current = payload.clientFees;
+        setSyncError("");
+      } catch (error) {
+        lastFinancePayload.current = "";
+        reportFirestoreError("Finans değişiklikleri", error);
+      } finally {
+        setSyncSaving(false);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [clients, financeReady, reportFirestoreError, session.companyId, session.role, session.uid, syncRetry, transactions]);
   useEffect(() => {
     if (session.role !== "owner") return;
     return onSnapshot(collection(db, "companies", session.companyId, "captures"), (snapshot) => {
       const now = new Date().toISOString();
       snapshot.docs.forEach((item) => {
-        if (item.data().expiresAt && item.data().expiresAt <= now) void deleteDoc(item.ref);
+        if (item.data().expiresAt && item.data().expiresAt <= now) {
+          void deleteDoc(item.ref).catch((error) => reportFirestoreError("Süresi dolan ekran kaydı", error));
+        }
       });
       const rows = snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as ScreenCapture));
       rows.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
       setScreenCaptures(rows.filter((item) => !item.expiresAt || item.expiresAt > now));
-    });
-  }, [session.companyId, session.role]);
+    }, (error) => reportFirestoreError("Ekran kayıtları", error));
+  }, [reportFirestoreError, session.companyId, session.role]);
   const sessionRoles = session.staffRoles?.length ? session.staffRoles : [session.staffRole];
   const assignedRoles = roleDefinitions.filter((item) => sessionRoles.includes(item.name));
   const canView = (module: string) => role === "owner" || assignedRoles.some((item) => Boolean(item.permissions[module + "Görüntüle"]));
@@ -6640,6 +6737,33 @@ export default function DashboardApp({
     });
     pushTaskNotices(created, client.name);
     setPage("Haftalık Takvim");
+  };
+  const saveClientCompany = async (client: ClientCompany) => {
+    const nextClients = clients.some((item) => item.id === client.id)
+      ? clients.map((item) => item.id === client.id ? client : item)
+      : [client, ...clients];
+    const sharedClients = nextClients.map((item) => ({ ...item, monthlyFee: 0 }));
+    const fees = Object.fromEntries(nextClients.map((item) => [item.id, Number(item.monthlyFee || 0)]));
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, "companies", session.companyId, "state", "dashboard"),
+      { clients: sharedClients, updatedAt: serverTimestamp(), updatedBy: session.uid },
+      { merge: true },
+    );
+    batch.set(
+      doc(db, "companies", session.companyId, "private", "finance"),
+      { clientFees: fees, updatedAt: serverTimestamp(), updatedBy: session.uid },
+      { merge: true },
+    );
+    try {
+      await batch.commit();
+      clientFees.current = fees;
+      setClients(nextClients);
+      setSyncError("");
+    } catch (error) {
+      reportFirestoreError("Firma bilgileri", error);
+      throw error;
+    }
   };
   useEffect(() => {
     const fresh = clients.filter(
@@ -6719,6 +6843,10 @@ export default function DashboardApp({
   const salesPeople = team
     .filter((member) => member.active && memberRoles(member).includes("Satış Uzmanı"))
     .map((member) => member.name);
+  const teamAssignableRoles = Array.from(new Set([
+    ...assignableRoles,
+    ...roleDefinitions.filter((item) => item.name !== "Firma Sahibi").map((item) => item.name),
+  ]));
   useEffect(() => {
     if (!cloudReady || session.role !== "owner") return;
     team.forEach((member) => {
@@ -6732,14 +6860,14 @@ export default function DashboardApp({
         companyId: session.companyId,
         active: member.active,
         updatedAt: serverTimestamp(),
-      }, { merge: true });
+      }, { merge: true }).catch((error) => reportFirestoreError("Çalışan daveti", error));
     });
-  }, [cloudReady, roleDefinitions, team, session.companyId, session.role]);
-  const inviteMember = async (member: TeamMember) => {
+  }, [cloudReady, reportFirestoreError, roleDefinitions, team, session.companyId, session.role]);
+  const invitationForMember = (member: TeamMember) => {
     const email = member.email.trim().toLowerCase();
     const roles = memberRoles(member);
     const hasSalesAccess = roles.some((role) => role === "Satış Uzmanı" || roleDefinitions.find((item) => item.name === role)?.permissions?.["Satış HavuzuGörüntüle"]);
-    await setDoc(doc(db, "invitations", email), {
+    return {
       email,
       name: member.name,
       phone: member.phone,
@@ -6750,23 +6878,72 @@ export default function DashboardApp({
       active: member.active,
       invitedBy: session.uid,
       updatedAt: serverTimestamp(),
-    }, { merge: true });
+    };
+  };
+  const saveTeamMember = async (member: TeamMember, previous?: TeamMember) => {
+    const normalized = {
+      ...member,
+      name: member.name.trim(),
+      email: member.email.trim().toLowerCase(),
+      phone: member.phone.trim(),
+    };
+    const nextTeam = team.some((item) => item.id === normalized.id)
+      ? team.map((item) => item.id === normalized.id ? normalized : item)
+      : [normalized, ...team];
+    const nextTasks = previous && previous.name !== normalized.name
+      ? tasks.map((task) => task.owner === previous.name ? { ...task, owner: normalized.name } : task)
+      : tasks;
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, "companies", session.companyId, "state", "dashboard"),
+      { team: nextTeam, tasks: nextTasks, updatedAt: serverTimestamp(), updatedBy: session.uid },
+      { merge: true },
+    );
+    batch.set(doc(db, "invitations", normalized.email), invitationForMember(normalized), { merge: true });
+    const previousEmail = previous?.email.trim().toLowerCase();
+    if (previousEmail && previousEmail !== normalized.email) {
+      batch.set(doc(db, "invitations", previousEmail), {
+        active: false,
+        updatedAt: serverTimestamp(),
+        updatedBy: session.uid,
+      }, { merge: true });
+    }
+    await batch.commit();
+    setTeam(nextTeam);
+    setTasks(nextTasks);
     setNotifications((items) => [{
       id: Date.now(),
-      recipient: member.name,
-      email,
+      recipient: normalized.name,
+      email: normalized.email,
       title: "Çalışan daveti hazır",
-      message: `${member.name}, sisteme ${email} adresiyle kayıt olabilir.`,
+      message: `${normalized.name}, sisteme ${normalized.email} adresiyle kayıt olabilir.`,
       createdAt: new Date().toLocaleString("tr-TR"),
       read: false,
     }, ...items]);
   };
-  const revokeMember = async (member: TeamMember) => {
-    await setDoc(doc(db, "invitations", member.email.trim().toLowerCase()), {
+  const removeTeamMember = async (member: TeamMember) => {
+    const nextTeam = team.filter((item) => item.id !== member.id);
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, "companies", session.companyId, "state", "dashboard"),
+      { team: nextTeam, updatedAt: serverTimestamp(), updatedBy: session.uid },
+      { merge: true },
+    );
+    batch.set(doc(db, "invitations", member.email.trim().toLowerCase()), {
       active: false,
       updatedAt: serverTimestamp(),
       updatedBy: session.uid,
     }, { merge: true });
+    await batch.commit();
+    setTeam(nextTeam);
+  };
+  const saveRoleDefinitions = async (nextRoles: RoleDefinition[]) => {
+    await setDoc(
+      doc(db, "companies", session.companyId, "state", "dashboard"),
+      { roleDefinitions: nextRoles, updatedAt: serverTimestamp(), updatedBy: session.uid },
+      { merge: true },
+    );
+    setRoleDefinitions(nextRoles);
   };
   const requestInstantCapture = (member: string) => {
     const request: CaptureRequest = {
@@ -6822,8 +6999,8 @@ export default function DashboardApp({
         updatedBy: session.uid,
       },
       { merge: true },
-    );
-  }, [session.companyId, session.email, session.name, session.staffRole, session.staffRoles, session.uid]);
+    ).catch((error) => reportFirestoreError("Mesai kaydı", error));
+  }, [reportFirestoreError, session.companyId, session.email, session.name, session.staffRole, session.staffRoles, session.uid]);
   const notifyIdleTimeout = useCallback(() => {
     setNotifications((items) => [{
       id: Date.now(),
@@ -7141,6 +7318,7 @@ export default function DashboardApp({
         <ClientCompaniesPageV2
           clients={clients}
           setClients={setClients}
+          onSaveClient={saveClientCompany}
           onCreateTasks={createClientWeek}
         />
       );
@@ -7156,7 +7334,7 @@ export default function DashboardApp({
       );
     if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} setTasks={setTasks} onCreate={(date) => openTaskModal("Genel", date)} />;
     if (page === "Çalışanlar")
-      return <TeamManagementPage team={team} setTeam={setTeam} tasks={tasks} onInvite={inviteMember} onRemove={revokeMember} roles={assignableRoles} />;
+      return <TeamManagementPage team={team} tasks={tasks} onSaveMember={saveTeamMember} onToggleMember={(member) => saveTeamMember(member, member)} onRemove={removeTeamMember} roles={teamAssignableRoles} />;
     if (page === "Mesai & Ekran Takibi")
       return (
         <WorkTrackingAdminPage
@@ -7167,7 +7345,7 @@ export default function DashboardApp({
           screenCaptures={screenCaptures}
         />
       );
-    if (page === "Roller ve Yetkiler") return <RolesPage roles={roleDefinitions} setRoles={setRoleDefinitions} team={team} />;
+    if (page === "Roller ve Yetkiler") return <RolesPage roles={roleDefinitions} setRoles={setRoleDefinitions} onSave={saveRoleDefinitions} team={team} />;
     if (page === "Video Edit") return <WeeklyCalendar title="Video Edit Haftalık Takvimi" tasks={tasks.filter((task) => task.category === "Video Edit")} setTasks={setTasks} onCreate={(date) => openTaskModal("Video Edit", date)} />;
     if (page === "Yazılım") return <DepartmentPage kind="software" tasks={tasks} setTasks={setTasks} onCreate={(category) => openTaskModal(category)} />;
     if (page === "Telefon Aramaları") return <CallsPage salesPeople={salesPeople} calls={calls} setCalls={setCalls} />;
@@ -7289,7 +7467,18 @@ export default function DashboardApp({
             <button className="logout-button" onClick={onLogout} title="Çıkış yap" aria-label="Çıkış yap"><LogOut /></button>
           </div>
         </header>
-        <div className="content">{content}</div>
+        <div className="content">
+          {syncError && (
+            <div className="auth-error" role="alert">
+              <b>Bulut kaydı başarısız.</b> {syncError}{" "}
+              <button type="button" className="auth-link" onClick={() => setSyncRetry((value) => value + 1)}>
+                Tekrar dene
+              </button>
+            </div>
+          )}
+          {syncSaving && <div className="auth-notice">Değişiklikler kaydediliyor…</div>}
+          {content}
+        </div>
       </main>
       {role === "owner" && (
         <button className="floating-add" onClick={() => openTaskModal("Genel")}>

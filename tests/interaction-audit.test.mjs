@@ -50,12 +50,44 @@ test("employees can have multiple specialist roles", () => {
   assert.match(source, /"İçerik Paylaşım Uzmanı"/);
   assert.match(source, /"Blog Yazarı"/);
   assert.match(source, /const assignableRoles: StaffRole\[\]/);
+  assert.match(source, /const assignableRoles: StaffRole\[\] = \[\s*"Yazılımcı"/);
   assert.match(source, /"Google My Business Yayın Uzmanı"/);
   assert.match(source, /"Tasarım Uzmanı"/);
-  assert.match(source, /roles=\{assignableRoles\}/);
+  assert.match(source, /roles=\{teamAssignableRoles\}/);
   assert.match(source, /redistributeGeneratedTasks/);
   assert.match(source, /taskRequiredRole/);
   assert.match(source, /\[\.\.\.salesNav, \.\.\.employeeNav\]/);
+});
+
+test("employee and role changes are explicitly persisted to Firestore", () => {
+  assert.match(source, /const saveTeamMember = async/);
+  assert.match(source, /const batch = writeBatch\(db\)/);
+  assert.match(source, /await batch\.commit\(\)/);
+  assert.match(source, /team: nextTeam, tasks: nextTasks/);
+  assert.match(source, /const previousEmail = previous\?\.email/);
+  assert.match(source, /const saveRoleDefinitions = async/);
+  assert.match(source, /await onSave\(roles\)/);
+  assert.match(source, /roles=\{teamAssignableRoles\}/);
+});
+
+test("all dashboard and finance writes report failures and only confirm successful saves", () => {
+  assert.match(source, /const \[syncError, setSyncError\]/);
+  assert.match(source, /const lastFinancePayload = useRef/);
+  assert.match(source, /reportFirestoreError\("Dashboard değişiklikleri", error\)/);
+  assert.match(source, /reportFirestoreError\("Finans değişiklikleri", error\)/);
+  assert.match(source, /await setDoc\([\s\S]*?lastCloudPayload\.current = serialized/);
+  assert.match(source, /await setDoc\([\s\S]*?lastFinancePayload\.current = serialized/);
+  assert.match(source, /Bulut kaydı başarısız/);
+  assert.match(source, /setSyncRetry\(\(value\) => value \+ 1\)/);
+});
+
+test("company edits wait for an atomic Firestore save before closing", () => {
+  assert.match(source, /const saveClientCompany = async/);
+  assert.match(source, /clientFees: fees/);
+  assert.match(source, /await batch\.commit\(\);[\s\S]*?setClients\(nextClients\)/);
+  assert.match(source, /await onSave\(\{/);
+  assert.match(source, /Firma kaydedilemedi/);
+  assert.match(source, /onSaveClient=\{saveClientCompany\}/);
 });
 
 test("task creation uses real team and schedule data", () => {

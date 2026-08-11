@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const source = await readFile(new URL("../app/auth-gate.tsx", import.meta.url), "utf8");
+const firebaseSource = await readFile(new URL("../lib/firebase.ts", import.meta.url), "utf8");
 
 test("verified login resolves the account immediately", () => {
   assert.match(source, /signInWithEmailAndPassword/);
@@ -24,4 +25,8 @@ test("owner login is not blocked by a profile write", () => {
 test("an unchanged employee profile is not rewritten on every login", () => {
   assert.match(source, /const needsSync = !profile\.exists\(\)/);
   assert.match(source, /if \(needsSync\) \{/);
+});
+
+test("Firestore ignores optional undefined fields in client payloads", () => {
+  assert.match(firebaseSource, /ignoreUndefinedProperties: true/);
 });

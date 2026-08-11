@@ -11,10 +11,14 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
     function memberOf(companyId) {
-      return signedIn() && profile().companyId == companyId;
+      return signedIn() && (
+        (ownerEmail() && companyId == 'alceix') ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && profile().companyId == companyId)
+      );
     }
     function ownerOf(companyId) {
-      return memberOf(companyId) && profile().role == 'owner';
+      return (ownerEmail() && companyId == 'alceix') ||
+        (memberOf(companyId) && profile().role == 'owner');
     }
     function activeInvitation() {
       return exists(/databases/$(database)/documents/invitations/$(request.auth.token.email)) &&
@@ -41,7 +45,8 @@ service cloud.firestore {
         request.resource.data.role == invitation().role &&
         request.resource.data.staffRole == invitation().staffRole &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'uid', 'email', 'name', 'phone', 'role', 'staffRole', 'companyId', 'updatedAt'
+          'uid', 'email', 'name', 'phone', 'note', 'role', 'staffRole', 'staffRoles',
+          'companyId', 'preferences', 'updatedAt'
         ])
       );
       allow delete: if ownerEmail();
