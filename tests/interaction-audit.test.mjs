@@ -21,6 +21,14 @@ test("all role navigation destinations have implemented content", () => {
   for (const destination of destinations) assert.ok(source.includes(`"${destination}"`), `${destination} is missing`);
 });
 
+test("mobile navigation can be dismissed without changing desktop collapse state", () => {
+  assert.match(source, /const \[mobileNavOpen, setMobileNavOpen\] = useState\(false\)/);
+  assert.match(source, /className="mobile-nav-close"/);
+  assert.match(source, /className="mobile-nav-backdrop"/);
+  assert.match(source, /setMobileNavOpen\(false\)/);
+  assert.match(source, /aria-expanded=\{mobileNavOpen\}/);
+});
+
 test("role is locked to the authenticated session", () => {
   assert.doesNotMatch(source, /className="role-switch"/);
   assert.doesNotMatch(source, /setActiveRole/);

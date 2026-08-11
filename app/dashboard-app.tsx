@@ -6434,11 +6434,20 @@ export default function DashboardApp({
   const [newTaskCategory, setNewTaskCategory] = useState("Genel");
   const [newTaskDueDate, setNewTaskDueDate] = useState("");
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const openTaskModal = (category = "Genel", dueDate = "") => {
     setNewTaskCategory(category);
     setNewTaskDueDate(dueDate);
     setModal(true);
   };
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [mobileNavOpen]);
   const reportFirestoreError = useCallback((action: string, reason: unknown) => {
     const code = String((reason as { code?: string })?.code || "");
     const detail = reason instanceof Error ? reason.message : "Bilinmeyen bağlantı hatası";
@@ -7403,21 +7412,27 @@ export default function DashboardApp({
     (item) => !item.read && (role === "owner" || item.recipient === session.name),
   ).length;
   return (
-    <div className={`app-shell ${collapsed ? "collapsed" : ""}`}>
-      <aside className="sidebar">
+    <div className={`app-shell ${collapsed ? "collapsed" : ""} ${mobileNavOpen ? "mobile-nav-open" : ""}`}>
+      <aside className="sidebar" aria-label="Ana menü">
         <div className="brand">
           <span className="brand-logo"><Image src="/alceix-logo.png" alt="Alceix" width={1900} height={559} priority /></span>
           <div>
             <b>Alceix</b>
             <small>İşletme Yönetimi</small>
           </div>
+          <button type="button" className="mobile-nav-close" aria-label="Menüyü kapat" onClick={() => setMobileNavOpen(false)}>
+            <X />
+          </button>
         </div>
         <nav>
           {nav.map(([label, Icon]) => (
             <button
               key={label}
               className={page === label ? "active" : ""}
-              onClick={() => setPage(label)}
+              onClick={() => {
+                setPage(label);
+                setMobileNavOpen(false);
+              }}
               title={label}
             >
               <Icon size={19} />
@@ -7437,11 +7452,16 @@ export default function DashboardApp({
           <span>Menüyü Daralt</span>
         </button>
       </aside>
+      {mobileNavOpen && (
+        <button type="button" className="mobile-nav-backdrop" aria-label="Menüyü kapat" onClick={() => setMobileNavOpen(false)} />
+      )}
       <main>
         <header className="topbar">
           <button
             className="mobile-menu"
-            onClick={() => setCollapsed(!collapsed)}
+            aria-label="Menüyü aç"
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
           >
             <Menu />
           </button>
