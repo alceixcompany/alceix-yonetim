@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function ownerEmail() {
+      return signedIn() && request.auth.token.email == 'altay52gt@gmail.com';
+    }
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function memberOf(companyId) {
+      return signedIn() && profile().companyId == companyId;
+    }
+    function ownerOf(companyId) {
+      return memberOf(companyId) && profile().role == 'owner';
+    }
+    function activeInvitation() {
+      return exists(/databases/$(database)/documents/invitations/$(request.auth.token.email)) &&
+        get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data.active == true;
+    }
+    function invitation() {
+      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (userId == request.auth.uid || ownerEmail());
+      allow create: if signedIn() && userId == request.auth.uid && (
+        (ownerEmail() && request.resource.data.role == 'owner' && request.resource.data.companyId == 'alceix') ||
+        (activeInvitation() &&
+          request.resource.data.email == request.auth.token.email &&
+          request.resource.data.companyId == invitation().companyId &&
+          request.resource.data.role == invitation().role &&
+          request.resource.data.staffRole == invitation().staffRole)
+      );
+      allow update: if ownerEmail() || (
+        signedIn() && userId == request.auth.uid && activeInvitation() &&
+        request.resource.data.email == request.auth.token.email &&
+        request.resource.data.companyId == invitation().companyId &&
+        request.resource.data.role == invitation().role &&
+        request.resource.data.staffRole == invitation().staffRole &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'uid', 'email', 'name', 'phone', 'role', 'staffRole', 'companyId', 'updatedAt'
+        ])
+      );
+      allow delete: if ownerEmail();
+    }
+
+    match /invitations/{email} {
+      allow read: if signedIn() && (request.auth.token.email == email || ownerEmail());
+      allow create, update, delete: if ownerEmail();
+    }
+
+    match /companies/{companyId}/state/{documentId} {
+      allow read, write: if memberOf(companyId);
+    }
+
+    match /companies/{companyId}/private/{documentId} {
+      allow read, write: if ownerOf(companyId);
+    }
+
+    match /companies/{companyId}/captures/{captureId} {
+      allow read: if ownerOf(companyId) || (memberOf(companyId) && resource.data.userId == request.auth.uid);
+      allow create: if memberOf(companyId) && request.resource.data.userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if ownerOf(companyId) || (memberOf(companyId) && resource.data.userId == request.auth.uid);
+    }
+  }
+}
