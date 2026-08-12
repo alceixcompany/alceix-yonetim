@@ -54,7 +54,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, doc, onSnapshot, runTransaction, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
 import type { AppSession } from "./auth-gate";
 import { db } from "../lib/firebase";
 
@@ -718,8 +718,32 @@ const localDateKey = (date = new Date()) =>
 const generatedTaskPattern = / · (Görsel Story|Video Story|Post|Reels|Blog Yazısı|Post Tasarımı|Story Tasarımı|Google My Business|Reklam Videosu|Meta Ads|Google Ads|Video çekimi|Web sitesi|\d+ Post Tasarımı|\d+ Story Tasarımı)/;
 const taskStatusRank: Record<TaskStatus, number> = { Bekliyor: 0, "Devam Ediyor": 1, Kontrol: 2, Tamamlandı: 3 };
 const normalizeTaskText = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR");
+const normalizeSearchText = (value: string) => value
+  .toLocaleLowerCase("tr-TR")
+  .replace(/[çğıöşü]/g, (letter) => ({ ç: "c", ğ: "g", ı: "i", ö: "o", ş: "s", ü: "u" })[letter] || letter)
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, " ")
+  .trim();
 const generatedTaskIdentity = (task: Task) =>
   `${task.sourceClientId || normalizeTaskText(task.title.split(" · ")[0] || "")}|${normalizeTaskText(task.title)}|${normalizeTaskText(task.due)}`;
+const sameTask = (task: Task, selected: Task) => selected.planItemKey && task.planItemKey
+  ? task.planItemKey === selected.planItemKey
+  : task.id === selected.id;
+const setTaskCompletion = (task: Task, date: string, completed: boolean): Task => {
+  if (!task.repeat) {
+    return { ...task, status: completed ? "Tamamlandı" : "Bekliyor", progress: completed ? 100 : 0 };
+  }
+  const completedDates = new Set(task.completedDates || []);
+  if (completed) completedDates.add(date);
+  else completedDates.delete(date);
+  return { ...task, completedDates: [...completedDates].sort() };
+};
+const toggleTaskCompletion = (task: Task, date: string): Task => setTaskCompletion(
+  task,
+  date,
+  task.repeat ? !task.completedDates?.includes(date) : task.status !== "Tamamlandı",
+);
 const dedupeGeneratedTasks = (items: Task[]) => {
   const unique = new Map<string, Task>();
   items.forEach((task) => {
@@ -1275,7 +1299,7 @@ function Kanban({
   );
 }
 
-function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTasks }: { employee?: boolean; title?: string; onCreate?: (date?: string) => void; tasks?: Task[]; setTasks: React.Dispatch<React.SetStateAction<Task[]>> }) {
+function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks = [], setTasks }: { employee?: boolean; title?: string; onCreate?: (date?: string) => void; onToggleDone?: (task: Task, date: string) => void; tasks?: Task[]; setTasks: React.Dispatch<React.SetStateAction<Task[]>> }) {
   const [personIndex, setPersonIndex] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
   const [query, setQuery] = useState("");
@@ -1301,19 +1325,30 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
   const occurrenceIsDone = (task: Task, date: string) => task.repeat
     ? Boolean(task.completedDates?.includes(date))
     : task.status === "Tamamlandı";
-  const toggleDone = (id: number, date: string) => setTasks((items) => items.map((task) => {
-    if (task.id !== id) return task;
-    if (!task.repeat) {
-      return { ...task, status: task.status === "Tamamlandı" ? "Bekliyor" : "Tamamlandı", progress: task.status === "Tamamlandı" ? 0 : 100 };
+  const toggleDone = (selected: Task, date: string) => {
+    if (onToggleDone) {
+      onToggleDone(selected, date);
+      return;
     }
-    const completedDates = new Set(task.completedDates || []);
-    if (completedDates.has(date)) completedDates.delete(date);
-    else completedDates.add(date);
-    return { ...task, completedDates: [...completedDates].sort() };
-  }));
+    setTasks((items) => items.map((task) => sameTask(task, selected) ? toggleTaskCompletion(task, date) : task));
+  };
+  const searchTerms = normalizeSearchText(query).split(" ").filter(Boolean);
+  const taskMatchesSearch = (task: Task) => {
+    if (!searchTerms.length) return true;
+    const searchable = normalizeSearchText([
+      task.title,
+      task.owner,
+      task.category,
+      task.description || "",
+      task.status,
+      task.priority,
+      task.due,
+    ].join(" "));
+    return searchTerms.every((term) => searchable.includes(term));
+  };
   const tasksForDay = (day: string, dayIndex: number) => tasks
     .filter((task) => taskIsOnDay(task, day, dayIndex))
-    .filter((task) => `${task.title} ${task.owner} ${task.category} ${task.description || ""}`.toLocaleLowerCase("tr-TR").includes(query.trim().toLocaleLowerCase("tr-TR")))
+    .filter(taskMatchesSearch)
     .sort((a, b) => {
       const doneDifference = Number(occurrenceIsDone(a, weekDates[dayIndex])) - Number(occurrenceIsDone(b, weekDates[dayIndex]));
       if (doneDifference) return doneDifference;
@@ -1321,6 +1356,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
       const timeB = b.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99";
       return timeA.localeCompare(timeB) || a.title.localeCompare(b.title, "tr");
     });
+  const visibleTaskCount = days.reduce((total, day, index) => total + tasksForDay(day, index).length, 0);
   return (
     <>
       <div className="page-title">
@@ -1355,8 +1391,10 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
         <Pill tone="green">↻ Her hafta tekrarlanır</Pill>
         <label className="calendar-search">
           <Search size={15} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Görev, kişi veya kategori ara…" />
+          <input aria-label="Takvim görevlerinde ara" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Görev, kişi veya kategori ara…" />
+          {query && <button type="button" className="calendar-search-clear" aria-label="Takvim aramasını temizle" onClick={() => setQuery("")}><X size={14} /></button>}
         </label>
+        {query && <small className="calendar-search-count">{visibleTaskCount} sonuç</small>}
       </div>
       <div className="weekly-calendar">
         {days.map((d, di) => (
@@ -1379,7 +1417,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
                 {task.description && <p className="schedule-description">{task.description}</p>}
                 <div className="schedule-actions">
                   <Pill tone={occurrenceDone ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{occurrenceDone ? "Tamamlandı" : task.status}</Pill>
-                  <button className={occurrenceDone ? "undo" : "done"} onClick={() => toggleDone(task.id, weekDates[di])}>
+                  <button type="button" className={occurrenceDone ? "undo" : "done"} onClick={() => toggleDone(task, weekDates[di])}>
                     <CheckCircle2 size={14} /> {occurrenceDone ? "Geri Al" : "Yapıldı"}
                   </button>
                 </div>
@@ -6911,6 +6949,31 @@ export default function DashboardApp({
     const selectedIds = new Set(ids);
     setNotifications((items) => items.filter((item) => !selectedIds.has(item.id)));
   };
+  const saveCalendarCompletion = useCallback((selected: Task, date: string) => {
+    const completed = selected.repeat ? !selected.completedDates?.includes(date) : selected.status !== "Tamamlandı";
+    setTasks((items) => items.map((task) => sameTask(task, selected) ? setTaskCompletion(task, date, completed) : task));
+    const stateRef = doc(db, "companies", session.companyId, "state", "dashboard");
+    void runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(stateRef);
+      if (!snapshot.exists()) throw new Error("Dashboard verisi bulunamadı");
+      const remoteTasks = (snapshot.data().tasks || []) as Task[];
+      let found = false;
+      const nextTasks = remoteTasks.map((task) => {
+        if (!sameTask(task, selected)) return task;
+        found = true;
+        return setTaskCompletion(task, date, completed);
+      });
+      if (!found) throw new Error("Tamamlanacak görev bulunamadı");
+      transaction.set(stateRef, {
+        tasks: nextTasks,
+        updatedAt: serverTimestamp(),
+        updatedBy: session.uid,
+      }, { merge: true });
+    }).catch((error) => {
+      setTasks((items) => items.map((task) => sameTask(task, selected) ? selected : task));
+      reportFirestoreError("Görev durumu", error);
+    });
+  }, [reportFirestoreError, session.companyId, session.uid]);
   const salesPeople = team
     .filter((member) => member.active && memberRoles(member).includes("Satış Uzmanı"))
     .map((member) => member.name);
@@ -7339,6 +7402,7 @@ export default function DashboardApp({
             employee
             tasks={tasks.filter((task) => task.owner === session.name)}
             setTasks={setTasks}
+            onToggleDone={saveCalendarCompletion}
           />
         );
       if (page === "Bildirimler")
@@ -7356,7 +7420,7 @@ export default function DashboardApp({
           />
         );
       if (page === "Ana Sayfam") return <EmployeeHome tasks={tasks} setTasks={setTasks} person={session.name} />;
-      if (page === "Video Edit") return <WeeklyCalendar employee title="Video Edit Takvimim" tasks={tasks.filter((task) => task.owner === session.name && task.category === "Video Edit")} setTasks={setTasks} />;
+      if (page === "Video Edit") return <WeeklyCalendar employee title="Video Edit Takvimim" tasks={tasks.filter((task) => task.owner === session.name && task.category === "Video Edit")} setTasks={setTasks} onToggleDone={saveCalendarCompletion} />;
       if (page === "Dosyalar") return <EmployeeFilesPage />;
       return <SimplePage title={page} session={session} />;
     }
@@ -7389,9 +7453,10 @@ export default function DashboardApp({
             employee
             tasks={tasks.filter((task) => task.owner === session.name)}
             setTasks={setTasks}
+            onToggleDone={saveCalendarCompletion}
           />
         );
-      if (page === "Video Edit") return <WeeklyCalendar employee title="Video Edit Takvimim" tasks={tasks.filter((task) => task.owner === session.name && task.category === "Video Edit")} setTasks={setTasks} />;
+      if (page === "Video Edit") return <WeeklyCalendar employee title="Video Edit Takvimim" tasks={tasks.filter((task) => task.owner === session.name && task.category === "Video Edit")} setTasks={setTasks} onToggleDone={saveCalendarCompletion} />;
       if (page === "Dosyalar") return <EmployeeFilesPage />;
       if (page === "Bildirimler")
         return (
@@ -7430,7 +7495,7 @@ export default function DashboardApp({
           onAdded={notifyLeadAssignments}
         />
       );
-    if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} setTasks={setTasks} onCreate={(date) => openTaskModal("Genel", date)} />;
+    if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onCreate={(date) => openTaskModal("Genel", date)} />;
     if (page === "Çalışanlar")
       return <TeamManagementPage team={team} tasks={tasks} onSaveMember={saveTeamMember} onToggleMember={(member) => saveTeamMember(member, member)} onToggleCapture={(member) => saveTeamMember(member, member)} onRemove={removeTeamMember} roles={teamAssignableRoles} />;
     if (page === "Mesai & Ekran Takibi")
@@ -7444,7 +7509,7 @@ export default function DashboardApp({
         />
       );
     if (page === "Roller ve Yetkiler") return <RolesPage roles={roleDefinitions} setRoles={setRoleDefinitions} onSave={saveRoleDefinitions} team={team} />;
-    if (page === "Video Edit") return <WeeklyCalendar title="Video Edit Haftalık Takvimi" tasks={tasks.filter((task) => task.category === "Video Edit")} setTasks={setTasks} onCreate={(date) => openTaskModal("Video Edit", date)} />;
+    if (page === "Video Edit") return <WeeklyCalendar title="Video Edit Haftalık Takvimi" tasks={tasks.filter((task) => task.category === "Video Edit")} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onCreate={(date) => openTaskModal("Video Edit", date)} />;
     if (page === "Yazılım") return <DepartmentPage kind="software" tasks={tasks} setTasks={setTasks} onCreate={(category) => openTaskModal(category)} />;
     if (page === "Telefon Aramaları") return <CallsPage salesPeople={salesPeople} calls={calls} setCalls={setCalls} />;
     if (page === "SEO & Reklam") return <AdsPage />;
@@ -7489,6 +7554,7 @@ export default function DashboardApp({
     captureError,
     captureStreamReady,
     captureRequesting,
+    saveCalendarCompletion,
   ]);
   const displayName = session.name;
   const displayRole = session.role === "owner" ? "Firma Sahibi" : sessionRoles.join(" · ");

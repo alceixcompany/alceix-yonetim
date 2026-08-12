@@ -164,10 +164,16 @@ test("weekly calendar shows tasks on their real day and completes them inline", 
   assert.match(source, /taskIsOnDay/);
   assert.match(source, /due === day \|\| due\.startsWith\(`\$\{day\} `\)/);
   assert.doesNotMatch(source, /if \(due\.startsWith\(day\)/);
-  assert.match(source, /toggleDone\(task\.id, weekDates\[di\]\)/);
+  assert.match(source, /toggleDone\(task, weekDates\[di\]\)/);
+  assert.match(source, /runTransaction\(db, async \(transaction\)/);
+  assert.match(source, /setTaskCompletion\(task, date, completed\)/);
   assert.match(source, /completedDates\?: string\[\]/);
   assert.match(source, /occurrenceDone \? "Geri Al" : "Yapıldı"/);
   assert.match(source, /placeholder="Görev, kişi veya kategori ara…"/);
+  assert.match(source, /const normalizeSearchText/);
+  assert.match(source, /searchTerms\.every/);
+  assert.match(source, /Takvim görevlerinde ara/);
+  assert.match(source, /calendar-search-count/);
   assert.match(source, /const doneDifference/);
   assert.match(source, /<WeeklyCalendar\s+employee/);
   assert.match(source, /calendar-day-add/);
