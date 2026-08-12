@@ -133,7 +133,9 @@ test("employee navigation no longer exposes the kanban task page", () => {
 
 test("work timer persists and enforces the idle policy", () => {
   assert.match(source, /workRecords/);
-  assert.match(source, /next % 15 === 0/);
+  assert.match(source, /const elapsed = Math\.floor\(\(now - lastWorkTickRef\.current\) \/ 1000\)/);
+  assert.match(source, /if \(document\.hidden\) return/);
+  assert.match(source, /visibilitychange/);
   assert.match(source, /const IDLE_LIMIT_MS = 4 \* 60 \* 1000/);
   assert.match(source, /now - lastActivityRef\.current >= IDLE_LIMIT_MS/);
   assert.match(source, /setIdleCountdown\(IDLE_GRACE_SECONDS\)/);
@@ -162,8 +164,11 @@ test("weekly calendar shows tasks on their real day and completes them inline", 
   assert.match(source, /taskIsOnDay/);
   assert.match(source, /due === day \|\| due\.startsWith\(`\$\{day\} `\)/);
   assert.doesNotMatch(source, /if \(due\.startsWith\(day\)/);
-  assert.match(source, /toggleDone\(task\.id\)/);
-  assert.match(source, /task\.status === "Tamamlandı" \? "Geri Al" : "Yapıldı"/);
+  assert.match(source, /toggleDone\(task\.id, weekDates\[di\]\)/);
+  assert.match(source, /completedDates\?: string\[\]/);
+  assert.match(source, /occurrenceDone \? "Geri Al" : "Yapıldı"/);
+  assert.match(source, /placeholder="Görev, kişi veya kategori ara…"/);
+  assert.match(source, /const doneDifference/);
   assert.match(source, /<WeeklyCalendar\s+employee/);
   assert.match(source, /calendar-day-add/);
   assert.match(source, /onCreate\?\.\(weekDates\[di\]\)/);
@@ -192,7 +197,7 @@ test("admin can assign dated work by role and video editors get a simple calenda
 });
 
 test("work can start independently and screen sharing can be retried", () => {
-  assert.match(source, /setWorkStatus\(next\);[\s\S]*?if \(next === "Çalışıyor" && !screenStreamRef\.current\) void enableScreenCapture\(false\)/);
+  assert.match(source, /setWorkStatus\(next\);[\s\S]*?if \(next === "Çalışıyor" && screenCaptureRequired && !screenStreamRef\.current\) void enableScreenCapture\(false\)/);
   assert.match(source, /navigator\.mediaDevices\?\.getDisplayMedia/);
   assert.match(source, /Paylaşımı Aç/);
   assert.match(source, /manualWorkStatusRef\.current = next/);
@@ -202,6 +207,15 @@ test("work can start independently and screen sharing can be retried", () => {
   assert.match(source, /window\.open\(window\.location\.href/);
   assert.match(source, /setCaptureRequesting\(true\)/);
   assert.match(source, /void captureScreen\(\)/);
+  assert.match(source, /screenCaptureRequired\?: boolean/);
+  assert.match(source, /Ekran İsteğe Bağlı/);
+});
+
+test("notifications support individual and role-scoped bulk deletion", () => {
+  assert.match(source, /onDelete: \(ids: number\[\]\) => void/);
+  assert.match(source, /Görünenleri Toplu Sil/);
+  assert.match(source, /onDelete\(visible\.map\(\(item\) => item\.id\)\)/);
+  assert.match(source, /const deleteNotifications = \(ids: number\[\]\)/);
 });
 
 test("owner work tracking uses live employee records and real captures", () => {

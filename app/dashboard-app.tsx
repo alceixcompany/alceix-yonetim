@@ -80,6 +80,7 @@ type TeamMember = {
   role: string;
   roles?: string[];
   active: boolean;
+  screenCaptureRequired?: boolean;
 };
 type TaskStatus = "Bekliyor" | "Devam Ediyor" | "Kontrol" | "Tamamlandı";
 type RoleDefinition = {
@@ -102,6 +103,7 @@ type Task = {
   sourceClientId?: number;
   planItemKey?: string;
   comments?: Array<{ author: string; message: string; createdAt: string }>;
+  completedDates?: string[];
 };
 
 const permissionModules = [
@@ -750,6 +752,7 @@ function buildClientTasks(client: ClientCompany, team: TeamMember[]) {
   ) => {
     const fullTitle = `${client.name} · ${title}`;
     const planItemKey = `${client.id}:${title}:${category}:${due}`;
+    const repeatingDayIndex = days.findIndex((day) => due === day || due.startsWith(`${day} `));
     created.push({
       id: Date.now() + created.length + Math.floor(Math.random() * 1000),
       title: fullTitle,
@@ -761,6 +764,8 @@ function buildClientTasks(client: ClientCompany, team: TeamMember[]) {
       progress: 0,
       sourceClientId: client.id,
       planItemKey,
+      repeat: repeatingDayIndex >= 0,
+      repeatDays: repeatingDayIndex >= 0 ? [["Pzt", "Sal", "Çar", "Per", "Cum"][repeatingDayIndex]] : [],
     });
   };
   const monthLabel = new Intl.DateTimeFormat("tr-TR", { month: "long", year: "numeric", timeZone: "Europe/Istanbul" }).format(new Date());
@@ -877,7 +882,7 @@ const syncClientPlanTasks = (items: Task[], clients: ClientCompany[], team: Team
   const expected = activeClients.flatMap((client) => buildClientTasks(client, team)).map((task) => {
     const previous = existing.get(generatedTaskIdentity(task));
     return previous
-      ? { ...task, id: previous.id, status: previous.status, progress: previous.progress, comments: previous.comments }
+      ? { ...task, id: previous.id, status: previous.status, progress: previous.progress, comments: previous.comments, completedDates: previous.completedDates }
       : task;
   });
   const clientIds = new Set(activeClients.map((client) => client.id));
@@ -1273,6 +1278,7 @@ function Kanban({
 function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTasks }: { employee?: boolean; title?: string; onCreate?: (date?: string) => void; tasks?: Task[]; setTasks: React.Dispatch<React.SetStateAction<Task[]>> }) {
   const [personIndex, setPersonIndex] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
+  const [query, setQuery] = useState("");
   const people = ["Tüm Çalışanlar"];
   const currentMonday = new Date();
   currentMonday.setHours(12, 0, 0, 0);
@@ -1292,11 +1298,29 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
     if (due === day || due.startsWith(`${day} `) || due.startsWith(weekDates[dayIndex])) return true;
     return (due === "Bugün" || due.startsWith("Bugün ")) && weekDates[dayIndex] === localDateKey();
   };
-  const toggleDone = (id: number) => setTasks((items) => items.map((task) =>
-    task.id === id
-      ? { ...task, status: task.status === "Tamamlandı" ? "Bekliyor" : "Tamamlandı", progress: task.status === "Tamamlandı" ? 0 : 100 }
-      : task,
-  ));
+  const occurrenceIsDone = (task: Task, date: string) => task.repeat
+    ? Boolean(task.completedDates?.includes(date))
+    : task.status === "Tamamlandı";
+  const toggleDone = (id: number, date: string) => setTasks((items) => items.map((task) => {
+    if (task.id !== id) return task;
+    if (!task.repeat) {
+      return { ...task, status: task.status === "Tamamlandı" ? "Bekliyor" : "Tamamlandı", progress: task.status === "Tamamlandı" ? 0 : 100 };
+    }
+    const completedDates = new Set(task.completedDates || []);
+    if (completedDates.has(date)) completedDates.delete(date);
+    else completedDates.add(date);
+    return { ...task, completedDates: [...completedDates].sort() };
+  }));
+  const tasksForDay = (day: string, dayIndex: number) => tasks
+    .filter((task) => taskIsOnDay(task, day, dayIndex))
+    .filter((task) => `${task.title} ${task.owner} ${task.category} ${task.description || ""}`.toLocaleLowerCase("tr-TR").includes(query.trim().toLocaleLowerCase("tr-TR")))
+    .sort((a, b) => {
+      const doneDifference = Number(occurrenceIsDone(a, weekDates[dayIndex])) - Number(occurrenceIsDone(b, weekDates[dayIndex]));
+      if (doneDifference) return doneDifference;
+      const timeA = a.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99";
+      const timeB = b.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99";
+      return timeA.localeCompare(timeB) || a.title.localeCompare(b.title, "tr");
+    });
   return (
     <>
       <div className="page-title">
@@ -1329,12 +1353,12 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
         <button onClick={() => setWeekOffset(0)}><CalendarDays size={16} /> {weekLabel}</button>
         <button onClick={() => setWeekOffset((value) => value + 1)} aria-label="Sonraki hafta">→</button>
         <Pill tone="green">↻ Her hafta tekrarlanır</Pill>
+        <label className="calendar-search">
+          <Search size={15} />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Görev, kişi veya kategori ara…" />
+        </label>
       </div>
       <div className="weekly-calendar">
-        <div className="time-col">
-          <b>Saat</b>
-          {tasks.slice(0, 6).map((task) => <span key={task.id}>{task.due.split(" ")[1] || "—"}</span>)}
-        </div>
         {days.map((d, di) => (
           <div className="day-col" key={d}>
             <header>
@@ -1342,8 +1366,10 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
               <small>{new Date(`${weekDates[di]}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long" })}</small>
               {!employee && <button className="calendar-day-add" onClick={() => onCreate?.(weekDates[di])} aria-label={`${d} gününe görev ekle`}><Plus size={13} /> Görev</button>}
             </header>
-            {tasks.filter((task) => taskIsOnDay(task, d, di)).map((task, i) => (
-              <article className={`schedule-card schedule-${["blue", "violet", "green", "amber", "rose"][i % 5]} ${task.status === "Tamamlandı" ? "completed" : ""}`} key={task.id}>
+            {tasksForDay(d, di).map((task, i) => {
+              const occurrenceDone = occurrenceIsDone(task, weekDates[di]);
+              return (
+              <article className={`schedule-card schedule-${["blue", "violet", "green", "amber", "rose"][i % 5]} ${occurrenceDone ? "completed" : ""}`} key={`${task.id}-${weekDates[di]}`}>
                 <div>
                   <b>{task.title}</b>
                   {task.repeat && <span>↻</span>}
@@ -1352,14 +1378,14 @@ function WeeklyCalendar({ employee = false, title, onCreate, tasks = [], setTask
                 <p>{task.owner}</p>
                 {task.description && <p className="schedule-description">{task.description}</p>}
                 <div className="schedule-actions">
-                  <Pill tone={task.status === "Tamamlandı" ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{task.status}</Pill>
-                  <button className={task.status === "Tamamlandı" ? "undo" : "done"} onClick={() => toggleDone(task.id)}>
-                    <CheckCircle2 size={14} /> {task.status === "Tamamlandı" ? "Geri Al" : "Yapıldı"}
+                  <Pill tone={occurrenceDone ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{occurrenceDone ? "Tamamlandı" : task.status}</Pill>
+                  <button className={occurrenceDone ? "undo" : "done"} onClick={() => toggleDone(task.id, weekDates[di])}>
+                    <CheckCircle2 size={14} /> {occurrenceDone ? "Geri Al" : "Yapıldı"}
                   </button>
                 </div>
               </article>
-            ))}
-            {tasks.filter((task) => taskIsOnDay(task, d, di)).length === 0 && <div className="empty-state"><p>Plan yok</p></div>}
+            );})}
+            {tasksForDay(d, di).length === 0 && <div className="empty-state"><p>{query ? "Eşleşen görev yok" : "Plan yok"}</p></div>}
           </div>
         ))}
       </div>
@@ -3193,6 +3219,7 @@ function TeamMemberModal({
         role: selectedRoles[0],
         roles: selectedRoles,
         active: String(f.get("status")) === "Aktif",
+        screenCaptureRequired: member?.screenCaptureRequired || false,
       });
       onClose();
     } catch (reason) {
@@ -3281,6 +3308,7 @@ function TeamManagementPage({
   tasks,
   onSaveMember,
   onToggleMember,
+  onToggleCapture,
   roles,
   onRemove,
 }: {
@@ -3288,6 +3316,7 @@ function TeamManagementPage({
   tasks: Task[];
   onSaveMember: (member: TeamMember, previous?: TeamMember) => Promise<void>;
   onToggleMember: (member: TeamMember) => Promise<void>;
+  onToggleCapture: (member: TeamMember) => Promise<void>;
   roles: string[];
   onRemove: (member: TeamMember) => Promise<void>;
 }) {
@@ -3438,6 +3467,19 @@ function TeamManagementPage({
                     }}
                   >
                     {member.active ? "Pasife Al" : "Aktifleştir"}
+                  </button>
+                  <button
+                    className={member.screenCaptureRequired ? "capture-required" : "secondary"}
+                    onClick={async () => {
+                      try {
+                        await onToggleCapture({ ...member, screenCaptureRequired: !member.screenCaptureRequired });
+                      } catch (error) {
+                        window.alert(`Ekran izni kaydedilemedi: ${error instanceof Error ? error.message : "Firestore erişimini kontrol edin."}`);
+                      }
+                    }}
+                    title="Bu çalışan mesai başlatırken ekran paylaşımı açsın mı?"
+                  >
+                    <Monitor size={15} /> {member.screenCaptureRequired ? "Ekran Zorunlu" : "Ekran İsteğe Bağlı"}
                   </button>
                   <button
                     className="danger-icon"
@@ -5819,6 +5861,7 @@ function EmployeeTimeTracker({
   nextCaptureAt,
   captureError,
   captureActive,
+  captureRequired,
   captureRequesting,
   onEnableCapture,
   captureRequest,
@@ -5834,6 +5877,7 @@ function EmployeeTimeTracker({
   nextCaptureAt: string;
   captureError: string;
   captureActive: boolean;
+  captureRequired: boolean;
   captureRequesting: boolean;
   onEnableCapture: () => void;
   captureRequest: CaptureRequest | null;
@@ -5863,7 +5907,7 @@ function EmployeeTimeTracker({
           </p>
         </div>
         <div className={`live-indicator ${captureActive ? "on" : ""}`}>
-          <i /> {captureActive ? "Ekran takibi açık" : status === "Çalışıyor" ? "Mesai açık · paylaşım bekleniyor" : status}
+          <i /> {captureActive ? "Ekran takibi açık" : status === "Çalışıyor" ? captureRequired ? "Mesai açık · paylaşım bekleniyor" : "Mesai açık · ekran isteğe bağlı" : status}
         </div>
       </div>
       {captureRequest?.member === person &&
@@ -5955,10 +5999,9 @@ function EmployeeTimeTracker({
             </span>
           </div>
           <h2>Kişisel bilgisayarın korunuyor</h2>
-          <p>
-            Ekran görüntüsü yalnızca aktif mesai sırasında yaklaşık 15 dakikada
-            bir alınır. Mola verdiğinde veya mesaiyi bitirdiğinde kayıt durur.
-          </p>
+          <p>{captureRequired
+            ? "Firma sahibi bu hesap için ekran paylaşımını etkinleştirdi. Görüntü yalnızca aktif mesai sırasında yaklaşık 15 dakikada bir alınır."
+            : "Bu hesap için düzenli ekran paylaşımı zorunlu değil. Firma sahibi anlık görüntü isterse uygulamada açık bir talep görürsün."}</p>
           <div className="next-capture">
             <span>
               <small>Son ekran kaydı</small>
@@ -5990,7 +6033,7 @@ function EmployeeTimeTracker({
           <div className="empty-state"><p>Bugün için hareket kaydı yok.</p></div>
         </div>
       </Panel>
-      {captureError && <div className="idle-policy-note"><AlertCircle /><span><b>Ekran paylaşımı gerekli</b><small>{captureError}</small></span>{status === "Çalışıyor" && <button className="primary" disabled={captureRequesting} onClick={onEnableCapture}><Monitor /> {captureRequesting ? "İzin bekleniyor…" : "Paylaşımı Aç"}</button>}</div>}
+      {captureRequired && captureError && <div className="idle-policy-note"><AlertCircle /><span><b>Ekran paylaşımı gerekli</b><small>{captureError}</small></span>{status === "Çalışıyor" && <button className="primary" disabled={captureRequesting} onClick={onEnableCapture}><Monitor /> {captureRequesting ? "İzin bekleniyor…" : "Paylaşımı Aç"}</button>}</div>}
       <Panel title="Mesai Geçmişim">
         <div className="range-tabs" aria-label="Mesai tarih aralığı">
           {([1, 3, 7] as const).map((days) => <button key={days} className={rangeDays === days ? "active" : ""} onClick={() => setRangeDays(days)}>{days === 1 ? "Son 1 gün" : days === 3 ? "Son 3 gün" : "Son 1 hafta"}</button>)}
@@ -6009,11 +6052,13 @@ function NotificationsPage({
   role,
   person,
   onRead,
+  onDelete,
 }: {
   items: TeamNotification[];
   role: Role;
   person: string;
   onRead: (id: number) => void;
+  onDelete: (ids: number[]) => void;
 }) {
   const visible =
     role === "owner" ? items : items.filter((x) => x.recipient === person);
@@ -6024,7 +6069,14 @@ function NotificationsPage({
           <h1>{role === "owner" ? "Bildirim Merkezi" : "Bildirimler"}</h1>
           <p>Yeni firma, görev ataması ve satış dağıtımı bildirimleri.</p>
         </div>
-        <Pill tone="blue">{visible.filter((x) => !x.read).length} yeni</Pill>
+        <div className="page-actions">
+          <Pill tone="blue">{visible.filter((x) => !x.read).length} yeni</Pill>
+          {visible.length > 0 && (
+            <button className="danger-button" onClick={() => {
+              if (confirm(`${visible.length} bildirim silinsin mi?`)) onDelete(visible.map((item) => item.id));
+            }}><Trash2 size={16} /> Görünenleri Toplu Sil</button>
+          )}
+        </div>
       </div>
       <Panel title="Ekip Bildirimleri">
         <div className="team-notifications">
@@ -6051,6 +6103,9 @@ function NotificationsPage({
               <div>
                 <button className="secondary" onClick={() => onRead(n.id)}>
                   {n.read ? "Okundu" : "Okundu İşaretle"}
+                </button>
+                <button className="danger-icon" aria-label={`${n.title} bildirimini sil`} onClick={() => onDelete([n.id])}>
+                  <Trash2 />
                 </button>
                 <a
                   className="mail-button"
@@ -6403,6 +6458,7 @@ export default function DashboardApp({
   const [screenCaptures, setScreenCaptures] = useState<ScreenCapture[]>([]);
   const [workSeconds, setWorkSeconds] = useState(0);
   const workSecondsRef = useRef(0);
+  const lastWorkTickRef = useRef(0);
   const workTotalBaseRef = useRef(0);
   const [workTotalBase, setWorkTotalBase] = useState(0);
   const [idleCountdown, setIdleCountdown] = useState<number | null>(null);
@@ -6705,6 +6761,8 @@ export default function DashboardApp({
       return !permissionModule || canView(permissionModule);
     });
   const nav = role === "owner" ? ownerNav : combinedStaffNav;
+  const currentTeamMember = team.find((member) => member.email.trim().toLowerCase() === session.email.trim().toLowerCase());
+  const screenCaptureRequired = Boolean(currentTeamMember?.screenCaptureRequired);
   const pushTaskNotices = (created: Task[], company: string) => {
     const grouped = created.reduce<Record<string, number>>(
       (a, t) => ({ ...a, [t.owner]: (a[t.owner] || 0) + 1 }),
@@ -6848,6 +6906,10 @@ export default function DashboardApp({
       })),
       ...xs,
     ]);
+  };
+  const deleteNotifications = (ids: number[]) => {
+    const selectedIds = new Set(ids);
+    setNotifications((items) => items.filter((item) => !selectedIds.has(item.id)));
   };
   const salesPeople = team
     .filter((member) => member.active && memberRoles(member).includes("Satış Uzmanı"))
@@ -7034,15 +7096,32 @@ export default function DashboardApp({
   }, [currentWorkRecord.seconds, currentWorkRecord.totalSeconds, currentWorkRecord.updatedAt, workStatus]);
   useEffect(() => {
     if (workStatus !== "Çalışıyor") return;
-    const timer = window.setInterval(() => {
-      const next = workSecondsRef.current + 1;
+    lastWorkTickRef.current = Date.now();
+    const updateElapsedTime = () => {
+      const now = Date.now();
+      const elapsed = Math.floor((now - lastWorkTickRef.current) / 1000);
+      if (elapsed < 1) return;
+      lastWorkTickRef.current += elapsed * 1000;
+      const next = workSecondsRef.current + elapsed;
       workSecondsRef.current = next;
       setWorkSeconds(next);
-      if (next % 15 === 0) {
+      if (elapsed >= 15 || Math.floor(next / 15) !== Math.floor((next - elapsed) / 15)) {
         persistWorkRecord({ ...currentWorkRecordRef.current, seconds: next, status: "Çalışıyor", workDate: todayKey });
       }
-    }, 1000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(updateElapsedTime, 1000);
+    const visibilityChanged = () => {
+      updateElapsedTime();
+      if (document.hidden) {
+        persistWorkRecord({ ...currentWorkRecordRef.current, seconds: workSecondsRef.current, status: "Çalışıyor", workDate: todayKey });
+      }
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return () => {
+      updateElapsedTime();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.clearInterval(timer);
+    };
   }, [persistWorkRecord, todayKey, workStatus]);
   useEffect(() => {
     if (workStatus !== "Çalışıyor") {
@@ -7058,9 +7137,14 @@ export default function DashboardApp({
         setIdleCountdown(null);
       }
     };
+    const visibilityChanged = () => {
+      if (!document.hidden) activity();
+    };
     const events = ["mousemove", "mousedown", "pointermove", "pointerdown", "keydown", "wheel", "touchstart"] as const;
     events.forEach((event) => window.addEventListener(event, activity, { passive: true }));
+    document.addEventListener("visibilitychange", visibilityChanged);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       const now = Date.now();
       if (!warningOpenRef.current && now - lastActivityRef.current >= IDLE_LIMIT_MS) {
         warningOpenRef.current = true;
@@ -7085,6 +7169,7 @@ export default function DashboardApp({
     }, 1000);
     return () => {
       events.forEach((event) => window.removeEventListener(event, activity));
+      document.removeEventListener("visibilitychange", visibilityChanged);
       window.clearInterval(timer);
     };
   }, [notifyIdleTimeout, persistWorkRecord, todayKey, workStatus]);
@@ -7186,14 +7271,14 @@ export default function DashboardApp({
     manualWorkStatusRef.current = next;
     setWorkStatus(next);
     persistWorkRecord({ ...currentWorkRecordRef.current, seconds: workSecondsRef.current, status: next, workDate: todayKey });
-    if (next === "Çalışıyor" && !screenStreamRef.current) void enableScreenCapture(false);
+    if (next === "Çalışıyor" && screenCaptureRequired && !screenStreamRef.current) void enableScreenCapture(false);
     if (next !== "Çalışıyor") {
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current = null;
       setCaptureStreamReady(false);
       setNextCaptureAt("");
     }
-  }, [enableScreenCapture, persistWorkRecord, todayKey]);
+  }, [enableScreenCapture, persistWorkRecord, screenCaptureRequired, todayKey]);
   const answerCaptureRequest = useCallback(async (status: CaptureRequest["status"]) => {
     let finalStatus = status;
     if (status === "Alındı") {
@@ -7230,6 +7315,7 @@ export default function DashboardApp({
             nextCaptureAt={nextCaptureAt}
             captureError={captureError}
             captureActive={captureStreamReady}
+            captureRequired={screenCaptureRequired}
             captureRequesting={captureRequesting}
             onEnableCapture={() => void enableScreenCapture(true)}
             captureRequest={captureRequest}
@@ -7266,6 +7352,7 @@ export default function DashboardApp({
                 x.map((n) => (n.id === id ? { ...n, read: true } : n)),
               )
             }
+            onDelete={deleteNotifications}
           />
         );
       if (page === "Ana Sayfam") return <EmployeeHome tasks={tasks} setTasks={setTasks} person={session.name} />;
@@ -7289,6 +7376,7 @@ export default function DashboardApp({
             nextCaptureAt={nextCaptureAt}
             captureError={captureError}
             captureActive={captureStreamReady}
+            captureRequired={screenCaptureRequired}
             captureRequesting={captureRequesting}
             onEnableCapture={() => void enableScreenCapture(true)}
             captureRequest={captureRequest}
@@ -7316,6 +7404,7 @@ export default function DashboardApp({
                 x.map((n) => (n.id === id ? { ...n, read: true } : n)),
               )
             }
+            onDelete={deleteNotifications}
           />
         );
       return <SimplePage title={page} session={session} />;
@@ -7343,7 +7432,7 @@ export default function DashboardApp({
       );
     if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} setTasks={setTasks} onCreate={(date) => openTaskModal("Genel", date)} />;
     if (page === "Çalışanlar")
-      return <TeamManagementPage team={team} tasks={tasks} onSaveMember={saveTeamMember} onToggleMember={(member) => saveTeamMember(member, member)} onRemove={removeTeamMember} roles={teamAssignableRoles} />;
+      return <TeamManagementPage team={team} tasks={tasks} onSaveMember={saveTeamMember} onToggleMember={(member) => saveTeamMember(member, member)} onToggleCapture={(member) => saveTeamMember(member, member)} onRemove={removeTeamMember} roles={teamAssignableRoles} />;
     if (page === "Mesai & Ekran Takibi")
       return (
         <WorkTrackingAdminPage
@@ -7371,6 +7460,7 @@ export default function DashboardApp({
               x.map((n) => (n.id === id ? { ...n, read: true } : n)),
             )
           }
+          onDelete={deleteNotifications}
         />
       );
     if (page === "Raporlar") return <ReportsPage />;
@@ -7496,7 +7586,7 @@ export default function DashboardApp({
               </button>
             </div>
           )}
-          {syncSaving && <div className="auth-notice">Değişiklikler kaydediliyor…</div>}
+          {syncSaving && <div className="auth-notice sync-toast">Değişiklikler kaydediliyor…</div>}
           {content}
         </div>
       </main>
