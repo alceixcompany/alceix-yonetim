@@ -1303,7 +1303,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
   const [personIndex, setPersonIndex] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
   const [query, setQuery] = useState("");
-  const [summaryTab, setSummaryTab] = useState<"pending" | "completed">("pending");
+  const [openCompanyByDate, setOpenCompanyByDate] = useState<Record<string, string>>({});
   const people = ["Tüm Çalışanlar"];
   const currentMonday = new Date();
   currentMonday.setHours(12, 0, 0, 0);
@@ -1347,6 +1347,12 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
     ].join(" "));
     return searchTerms.every((term) => searchable.includes(term));
   };
+  const taskCompany = (task: Task) => task.title.includes(" · ")
+    ? task.title.split(" · ")[0].trim()
+    : task.category === "Genel" ? "Genel Görevler" : task.category;
+  const taskShortTitle = (task: Task) => task.title.includes(" · ")
+    ? task.title.split(" · ").slice(1).join(" · ").trim()
+    : task.title;
   const tasksForDay = (day: string, dayIndex: number) => tasks
     .filter((task) => taskIsOnDay(task, day, dayIndex))
     .filter(taskMatchesSearch)
@@ -1357,39 +1363,15 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
       const timeB = b.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99";
       return timeA.localeCompare(timeB) || a.title.localeCompare(b.title, "tr");
     });
-  const visibleOccurrences = days.flatMap((day, dayIndex) =>
-    tasksForDay(day, dayIndex).map((task) => ({ task, date: weekDates[dayIndex], day, dayIndex })),
-  );
-  const visibleTaskKeys = new Set(visibleOccurrences.map(({ task }) => task.planItemKey || String(task.id)));
-  const offWeekSearchResults = searchTerms.length
-    ? tasks.filter(taskMatchesSearch).filter((task) => !visibleTaskKeys.has(task.planItemKey || String(task.id))).map((task) => {
-      const isoDate = task.due.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
-      return {
-        task,
-        date: isoDate || localDateKey(),
-        day: isoDate ? new Date(`${isoDate}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" }) : task.due,
-        dayIndex: -1,
-      };
-    })
-    : [];
-  const summaryOccurrences = [...visibleOccurrences, ...offWeekSearchResults];
-  const pendingOccurrences = summaryOccurrences.filter(({ task, date }) => !occurrenceIsDone(task, date));
-  const completedOccurrences = summaryOccurrences.filter(({ task, date }) => occurrenceIsDone(task, date));
-  const selectedOccurrences = summaryTab === "pending" ? pendingOccurrences : completedOccurrences;
-  const visibleTaskCount = summaryOccurrences.length;
-  const TaskSummaryRow = ({ task, date, day, done }: { task: Task; date: string; day: string; done: boolean }) => (
-    <article className={`calendar-summary-row ${done ? "is-done" : ""}`}>
-      <span className="calendar-summary-check"><CheckCircle2 size={18} /></span>
-      <div>
-        <b>{task.title}</b>
-        <small>{day} · {task.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "Saat belirtilmedi"} · {task.owner}</small>
-      </div>
-      <Pill tone={done ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{done ? "Yapıldı" : task.status}</Pill>
-      <button type="button" className={done ? "summary-undo" : "summary-done"} onClick={() => toggleDone(task, date)}>
-        {done ? "Geri al" : "Tamamla"}
-      </button>
-    </article>
-  );
+  const companyGroupsForDay = (day: string, dayIndex: number) => {
+    const groups = new Map<string, Task[]>();
+    tasksForDay(day, dayIndex).forEach((task) => {
+      const company = taskCompany(task);
+      groups.set(company, [...(groups.get(company) || []), task]);
+    });
+    return [...groups.entries()].sort(([companyA], [companyB]) => companyA.localeCompare(companyB, "tr"));
+  };
+  const visibleTaskCount = days.reduce((total, day, index) => total + tasksForDay(day, index).length, 0);
   return (
     <>
       <div className="page-title">
@@ -1424,51 +1406,44 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
         <Pill tone="green">↻ Her hafta tekrarlanır</Pill>
         <div className="calendar-search" role="search">
           <Search size={15} />
-          <input type="search" autoComplete="off" aria-label="Takvim görevlerinde ara" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tüm görevlerde ara…" />
+          <input type="search" autoComplete="off" aria-label="Takvim görevlerinde ara" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Bu haftada firma veya görev ara…" />
           {query && <button type="button" className="calendar-search-clear" aria-label="Takvim aramasını temizle" onClick={() => setQuery("")}><X size={14} /></button>}
         </div>
         <small className="calendar-search-count" aria-live="polite">{query ? `${visibleTaskCount} sonuç` : `${visibleTaskCount} görev`}</small>
       </div>
       <div className="weekly-calendar">
-        {days.map((d, di) => (
-          <div className="day-col" key={d}>
+        {days.map((d, di) => {
+          const companyGroups = companyGroupsForDay(d, di);
+          return <div className="day-col" key={d}>
             <header>
               <b>{d}</b>
               <small>{new Date(`${weekDates[di]}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long" })}</small>
               {!employee && <button className="calendar-day-add" onClick={() => onCreate?.(weekDates[di])} aria-label={`${d} gününe görev ekle`}><Plus size={13} /> Görev</button>}
             </header>
-            {tasksForDay(d, di).map((task, i) => {
-              const occurrenceDone = occurrenceIsDone(task, weekDates[di]);
-              return (
-              <article className={`schedule-card schedule-${["blue", "violet", "green", "amber", "rose"][i % 5]} ${occurrenceDone ? "completed" : ""}`} key={`${task.id}-${weekDates[di]}`}>
-                <div>
-                  <b>{task.title}</b>
-                  {task.repeat && <span>↻</span>}
-                </div>
-                <small>{task.due}</small>
-                <p>{task.owner}</p>
-                <Pill tone={occurrenceDone ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{occurrenceDone ? "Yapıldı" : task.status}</Pill>
-              </article>
-            );})}
-            {tasksForDay(d, di).length === 0 && <div className="empty-state"><p>{query ? "Eşleşen görev yok" : "Plan yok"}</p></div>}
-          </div>
-        ))}
-      </div>
-      <div className="calendar-task-summary">
-        <div className="calendar-summary-tabs" role="tablist" aria-label="Görev durumu">
-          <button type="button" role="tab" aria-selected={summaryTab === "pending"} className={summaryTab === "pending" ? "active" : ""} onClick={() => setSummaryTab("pending")}>
-            <Clock3 size={17} /> Yapılmayan <i>{pendingOccurrences.length}</i>
-          </button>
-          <button type="button" role="tab" aria-selected={summaryTab === "completed"} className={summaryTab === "completed" ? "active completed" : ""} onClick={() => setSummaryTab("completed")}>
-            <CheckCircle2 size={17} /> Yapılan <i>{completedOccurrences.length}</i>
-          </button>
-        </div>
-        <section className={`calendar-summary-section ${summaryTab}`}>
-          <div>
-            {selectedOccurrences.map(({ task, date, day }) => <TaskSummaryRow key={`${summaryTab}-${task.planItemKey || task.id}-${date}`} task={task} date={date} day={day} done={summaryTab === "completed"} />)}
-            {!selectedOccurrences.length && <div className="calendar-summary-empty"><CheckCircle2 />{query ? "Aramayla eşleşen iş yok." : summaryTab === "pending" ? "Bu haftanın bekleyen işi yok." : "Bu hafta henüz tamamlanan iş yok."}</div>}
-          </div>
-        </section>
+            {companyGroups.map(([company, companyTasks]) => {
+              const open = openCompanyByDate[weekDates[di]] === company;
+              const pending = companyTasks.filter((task) => !occurrenceIsDone(task, weekDates[di]));
+              const completed = companyTasks.filter((task) => occurrenceIsDone(task, weekDates[di]));
+              const taskSection = (label: string, sectionTasks: Task[], done: boolean) => (
+                <section className={`calendar-company-status ${done ? "completed" : "pending"}`}>
+                  <header><b>{label}</b><i>{sectionTasks.length}</i></header>
+                  {sectionTasks.map((task) => <article className={done ? "is-done" : ""} key={`${task.planItemKey || task.id}-${weekDates[di]}`}>
+                    <div><b>{taskShortTitle(task)}</b><small>{task.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "Saat yok"} · {task.owner}</small></div>
+                    <button type="button" onClick={() => toggleDone(task, weekDates[di])}>{done ? "Geri al" : "Tamamla"}</button>
+                  </article>)}
+                  {!sectionTasks.length && <small className="calendar-company-empty">Görev yok</small>}
+                </section>
+              );
+              return <div className={`calendar-company ${open ? "open" : ""}`} key={`${company}-${weekDates[di]}`}>
+                <button type="button" className="calendar-company-button" aria-expanded={open} onClick={() => setOpenCompanyByDate((current) => ({ ...current, [weekDates[di]]: open ? "" : company }))}>
+                  <Building2 size={16} /><span><b>{company}</b><small>{pending.length} yapılmayan · {completed.length} yapılan</small></span><ChevronDown size={15} />
+                </button>
+                {open && <div className="calendar-company-tasks">{taskSection("Yapılmayanlar", pending, false)}{taskSection("Yapılanlar", completed, true)}</div>}
+              </div>;
+            })}
+            {!companyGroups.length && <div className="empty-state"><p>{query ? "Eşleşen firma veya görev yok" : "Plan yok"}</p></div>}
+          </div>;
+        })}
       </div>
     </>
   );
