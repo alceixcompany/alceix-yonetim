@@ -1424,6 +1424,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
               const open = openCompanyByDate[weekDates[di]] === company;
               const pending = companyTasks.filter((task) => !occurrenceIsDone(task, weekDates[di]));
               const completed = companyTasks.filter((task) => occurrenceIsDone(task, weekDates[di]));
+              const companyProgressTone = completed.length === 0 ? "not-started" : pending.length === 0 ? "all-done" : "in-progress";
               const taskSection = (label: string, sectionTasks: Task[], done: boolean) => (
                 <section className={`calendar-company-status ${done ? "completed" : "pending"}`}>
                   <header><b>{label}</b><i>{sectionTasks.length}</i></header>
@@ -1434,7 +1435,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, tasks
                   {!sectionTasks.length && <small className="calendar-company-empty">Görev yok</small>}
                 </section>
               );
-              return <div className={`calendar-company ${open ? "open" : ""}`} key={`${company}-${weekDates[di]}`}>
+              return <div className={`calendar-company ${companyProgressTone} ${open ? "open" : ""}`} key={`${company}-${weekDates[di]}`}>
                 <button type="button" className="calendar-company-button" aria-expanded={open} onClick={() => setOpenCompanyByDate((current) => ({ ...current, [weekDates[di]]: open ? "" : company }))}>
                   <Building2 size={16} /><span><b>{company}</b><small>{pending.length} yapılmayan · {completed.length} yapılan</small></span><ChevronDown size={15} />
                 </button>
