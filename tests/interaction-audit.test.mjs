@@ -174,6 +174,11 @@ test("weekly calendar shows tasks on their real day and completes them inline", 
   assert.match(source, /Yapılanlar/);
   assert.match(source, /openCompanyByDate/);
   assert.match(source, /completed\.length === 0 \? "not-started" : pending\.length === 0 \? "all-done" : "in-progress"/);
+  assert.match(source, /calendar-task-description/);
+  assert.match(source, /!employee && onSaveDescription/);
+  assert.match(source, /Açıklamayı düzenle/);
+  assert.match(source, /Görev açıklaması/);
+  assert.match(source, /description: previous\.description/);
   assert.doesNotMatch(source, /calendar-task-summary/);
   assert.match(source, /placeholder="Bu haftada firma veya görev ara…"/);
   assert.match(source, /const normalizeSearchText/);
