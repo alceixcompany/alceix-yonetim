@@ -104,6 +104,7 @@ type Task = {
   planItemKey?: string;
   comments?: Array<{ author: string; message: string; createdAt: string }>;
   completedDates?: string[];
+  calendarOverride?: boolean;
 };
 
 const permissionModules = [
@@ -730,6 +731,8 @@ const generatedTaskIdentity = (task: Task) =>
 const sameTask = (task: Task, selected: Task) => selected.planItemKey && task.planItemKey
   ? task.planItemKey === selected.planItemKey
   : task.id === selected.id;
+const taskBelongsToClient = (task: Task, client: ClientCompany) =>
+  task.sourceClientId === client.id || task.planItemKey?.startsWith(`${client.id}:`) || task.title.startsWith(`${client.name} · `);
 const setTaskCompletion = (task: Task, date: string, completed: boolean): Task => {
   if (!task.repeat) {
     return { ...task, status: completed ? "Tamamlandı" : "Bekliyor", progress: completed ? 100 : 0 };
@@ -900,11 +903,16 @@ function buildClientTasks(client: ClientCompany, team: TeamMember[]) {
   return created;
 }
 
-const syncClientPlanTasks = (items: Task[], clients: ClientCompany[], team: TeamMember[]) => {
+const syncClientPlanTasks = (items: Task[], clients: ClientCompany[], team: TeamMember[], suppressedPlanItemKeys: string[] = []) => {
   const activeClients = clients.filter((client) => client.status === "Aktif");
   const existing = new Map(items.map((task) => [generatedTaskIdentity(task), task]));
-  const expected = activeClients.flatMap((client) => buildClientTasks(client, team)).map((task) => {
-    const previous = existing.get(generatedTaskIdentity(task));
+  const existingByPlanKey = new Map(items.filter((task) => task.planItemKey).map((task) => [task.planItemKey, task]));
+  const suppressed = new Set(suppressedPlanItemKeys);
+  const expected = activeClients.flatMap((client) => buildClientTasks(client, team))
+    .filter((task) => !task.planItemKey || !suppressed.has(task.planItemKey))
+    .map((task) => {
+    const previous = (task.planItemKey && existingByPlanKey.get(task.planItemKey)) || existing.get(generatedTaskIdentity(task));
+    if (previous?.calendarOverride) return previous;
     return previous
       ? { ...task, id: previous.id, status: previous.status, progress: previous.progress, description: previous.description, comments: previous.comments, completedDates: previous.completedDates }
       : task;
@@ -912,6 +920,7 @@ const syncClientPlanTasks = (items: Task[], clients: ClientCompany[], team: Team
   const clientIds = new Set(activeClients.map((client) => client.id));
   const clientNames = activeClients.map((client) => `${client.name} · `);
   const untouched = items.filter((task) => {
+    if (task.sourceClientId || task.planItemKey) return false;
     const belongsToSyncedClient = (task.sourceClientId && clientIds.has(task.sourceClientId)) || clientNames.some((prefix) => task.title.startsWith(prefix));
     return !belongsToSyncedClient;
   });
@@ -997,17 +1006,53 @@ function MiniBars() {
 
 function OwnerDashboard({
   tasks,
+  transactions,
   onNavigate,
 }: {
   tasks: Task[];
+  transactions: FinanceTransaction[];
   onNavigate: (page: string) => void;
 }) {
   const [week, setWeek] = useState(0);
+  const weekOffset = week === 1 ? -1 : week === 2 ? 1 : 0;
+  const monday = new Date();
+  monday.setHours(12, 0, 0, 0);
+  const currentDay = monday.getDay();
+  monday.setDate(monday.getDate() - (currentDay === 0 ? 6 : currentDay - 1) + weekOffset * 7);
+  const dashboardWeekDates = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(monday);
+    date.setDate(monday.getDate() + index);
+    return localDateKey(date);
+  });
+  const dashboardShortDays = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+  const dashboardLongDays = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+  const taskOnDashboardDay = (task: Task, date: string, dayIndex: number) => {
+    if (task.repeat && task.repeatDays?.length) return task.repeatDays.includes(dashboardShortDays[dayIndex]);
+    const due = task.due.trim();
+    if (due === date || due.startsWith(`${date} `)) return true;
+    if (due === dashboardLongDays[dayIndex] || due.startsWith(`${dashboardLongDays[dayIndex]} `)) return true;
+    return (due === "Bugün" || due.startsWith("Bugün ")) && date === localDateKey();
+  };
+  const weeklyProgress = dashboardWeekDates.map((date, dayIndex) => {
+    const dayTasks = tasks.filter((task) => taskOnDashboardDay(task, date, dayIndex));
+    const completedTasks = dayTasks.filter((task) => task.repeat ? task.completedDates?.includes(date) : task.status === "Tamamlandı");
+    return { date, total: dayTasks.length, completed: completedTasks.length };
+  });
+  const chartMax = Math.max(1, ...weeklyProgress.map((row) => row.total));
+  const todayDay = new Date().getDay();
+  const todayIndex = todayDay === 0 ? 6 : todayDay - 1;
+  const todayTasks = tasks
+    .filter((task) => taskOnDashboardDay(task, localDateKey(), todayIndex))
+    .sort((a, b) => (a.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99").localeCompare(b.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "99:99"));
   const done = tasks.filter((t) => t.status === "Tamamlandı").length;
   const active = tasks.filter((t) => t.status !== "Tamamlandı").length;
   const overdue = tasks.filter(
-    (t) => t.status !== "Tamamlandı" && t.priority === "Yüksek",
+    (t) => t.status !== "Tamamlandı" && /^\d{4}-\d{2}-\d{2}/.test(t.due) && t.due.slice(0, 10) < localDateKey(),
   ).length;
+  const currentMonth = localDateKey().slice(0, 7);
+  const monthlyNet = transactions
+    .filter((item) => item.status === "Ödendi" && item.date.startsWith(currentMonth))
+    .reduce((sum, item) => sum + (item.type === "Gelir" ? item.amount : -item.amount), 0);
   const stageData: Array<[TaskStatus, number, string]> = [
     ["Bekliyor", tasks.filter((t) => t.status === "Bekliyor").length, "gray"],
     ["Devam Ediyor", tasks.filter((t) => t.status === "Devam Ediyor").length, "blue"],
@@ -1044,7 +1089,7 @@ function OwnerDashboard({
         <Kpi
           label="Tamamlanan"
           value={String(done)}
-          note="Bu ay tamamlanan işler"
+          note="Toplam tamamlanan işler"
           tone="green"
           icon={<CheckCircle2 />}
         />
@@ -1057,7 +1102,7 @@ function OwnerDashboard({
         />
         <Kpi
           label="Bu Ay Net"
-          value="₺0"
+          value={tl(monthlyNet)}
           note="Gelir - Gider = Net"
           tone="blue"
           icon={<TrendingUp />}
@@ -1076,18 +1121,18 @@ function OwnerDashboard({
         >
           <div className="bar-chart">
             <div className="y-labels">
-              <span>40</span>
-              <span>30</span>
-              <span>20</span>
-              <span>10</span>
+              <span>{chartMax}</span>
+              <span>{Math.round(chartMax * .75)}</span>
+              <span>{Math.round(chartMax * .5)}</span>
+              <span>{Math.round(chartMax * .25)}</span>
               <span>0</span>
             </div>
-            {[0, 0, 0, 0, 0, 0, 0].map((n, i) => (
-              <div className="bar-pair" key={i}>
-                <i style={{ height: `${n * 4}px` }} />
-                <b style={{ height: `${Math.min(n + 8, 30) * 4}px` }} />
+            {weeklyProgress.map((row, i) => (
+              <div className="bar-pair" key={row.date} title={`${row.completed} tamamlanan / ${row.total} toplam`}>
+                <i style={{ height: `${Math.max(row.completed ? 5 : 0, (row.completed / chartMax) * 175)}px` }} />
+                <b style={{ height: `${Math.max(row.total ? 5 : 0, (row.total / chartMax) * 175)}px` }} />
                 <span>
-                  {["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"][i]}
+                  {dashboardShortDays[i]}<small>{row.completed}/{row.total}</small>
                 </span>
               </div>
             ))}
@@ -1105,8 +1150,8 @@ function OwnerDashboard({
           }
         >
           <div className="agenda">
-            {tasks.slice(0, 5).map((task, i) => (
-              <div key={i}>
+            {todayTasks.slice(0, 5).map((task) => (
+              <div key={task.planItemKey || task.id}>
                 <span className="avatar">
                   {task.owner.split(" ").map((part) => part[0]).join("").slice(0, 2)}
                 </span>
@@ -1114,10 +1159,10 @@ function OwnerDashboard({
                   <strong>{task.owner}</strong>
                   <small>{task.title}</small>
                 </p>
-                <time>{task.due}</time>
+                <time>{task.due.match(/\b\d{2}:\d{2}\b/)?.[0] || "Saat yok"}</time>
               </div>
             ))}
-            {tasks.length === 0 && <div className="empty-state"><p>Bugün için planlanmış iş yok.</p></div>}
+            {todayTasks.length === 0 && <div className="empty-state"><p>Bugün için planlanmış iş yok.</p></div>}
           </div>
         </Panel>
         <Panel title="İşlerin Aşaması" className="span-two">
@@ -1128,7 +1173,7 @@ function OwnerDashboard({
                 <strong>{n}</strong>
                 <small>{x} işler</small>
                 <div className="mini-list">
-                  {n === 0 ? "Henüz iş yok" : `${n} kayıt bu aşamada`}
+                  {n === 0 ? "Henüz iş yok" : tasks.filter((task) => task.status === x).slice(0, 2).map((task) => <span key={task.planItemKey || task.id}>{task.title}</span>)}
                 </div>
               </div>
             ))}
@@ -1299,7 +1344,71 @@ function Kanban({
   );
 }
 
-function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, onSaveDescription, tasks = [], setTasks }: { employee?: boolean; title?: string; onCreate?: (date?: string) => void; onToggleDone?: (task: Task, date: string) => void; onSaveDescription?: (task: Task, description: string) => Promise<void>; tasks?: Task[]; setTasks: React.Dispatch<React.SetStateAction<Task[]>> }) {
+function CalendarTaskEditModal({ task, team, onClose, onSave }: {
+  task: Task;
+  team: TeamMember[];
+  onClose: () => void;
+  onSave: (task: Task) => Promise<void>;
+}) {
+  const timeMatch = task.due.match(/\b\d{2}:\d{2}\b/);
+  const [title, setTitle] = useState(task.title);
+  const [category, setCategory] = useState(task.category);
+  const [owner, setOwner] = useState(task.owner);
+  const [dueBase, setDueBase] = useState(task.due.replace(/\s*\b\d{2}:\d{2}\b/, "").trim());
+  const [dueTime, setDueTime] = useState(timeMatch?.[0] || "");
+  const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [priority, setPriority] = useState(task.priority);
+  const [description, setDescription] = useState(task.description || "");
+  const [repeat, setRepeat] = useState(Boolean(task.repeat));
+  const [repeatDays, setRepeatDays] = useState(task.repeatDays || []);
+  const [saving, setSaving] = useState(false);
+  const owners = Array.from(new Set([task.owner, ...team.filter((member) => member.active).map((member) => member.name)]));
+  const save = async () => {
+    if (!title.trim() || !owner || !dueBase.trim()) return;
+    setSaving(true);
+    try {
+      await onSave({
+        ...task,
+        title: title.trim(),
+        category: category.trim() || "Genel",
+        owner,
+        due: `${dueBase.trim()}${dueTime ? ` ${dueTime}` : ""}`,
+        status,
+        priority,
+        progress: status === "Tamamlandı" ? 100 : task.status === "Tamamlandı" ? 0 : task.progress,
+        description: description.trim(),
+        repeat,
+        repeatDays: repeat ? repeatDays : [],
+        calendarOverride: Boolean(task.planItemKey) || task.calendarOverride,
+      });
+      onClose();
+    } catch {
+      // Üst seviye Firestore bildirimi hatayı gösterir; modal düzeltme için açık kalır.
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal">
+      <header><div><h2>Takvim İşini Düzenle</h2><p>Değişiklikler çalışan takvimine de yansır.</p></div><button type="button" onClick={onClose}><X /></button></header>
+      <div className="form-grid">
+        <label className="full">Görev Başlığı<input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+        <label>Kategori<input value={category} onChange={(event) => setCategory(event.target.value)} /></label>
+        <label>Sorumlu Çalışan<select value={owner} onChange={(event) => setOwner(event.target.value)}>{owners.map((name) => <option key={name}>{name}</option>)}</select></label>
+        <label>Plan Tarihi / Günü<input value={dueBase} onChange={(event) => setDueBase(event.target.value)} placeholder="2026-08-21 veya Pazartesi" /></label>
+        <label>Saat<input type="time" value={dueTime} onChange={(event) => setDueTime(event.target.value)} /></label>
+        <label>Durum<select value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>{(["Bekliyor", "Devam Ediyor", "Kontrol", "Tamamlandı"] as TaskStatus[]).map((item) => <option key={item}>{item}</option>)}</select></label>
+        <label>Öncelik<select value={priority} onChange={(event) => setPriority(event.target.value)}>{["Düşük", "Orta", "Yüksek"].map((item) => <option key={item}>{item}</option>)}</select></label>
+        <label className="full">Açıklama<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
+      </div>
+      <div className="repeat-box"><div><b>Her hafta tekrarla</b><small>Seçilen günlerde takvimde görünür.</small></div><button type="button" className={`toggle ${repeat ? "on" : ""}`} onClick={() => setRepeat((value) => !value)}><i /></button></div>
+      {repeat && <div className="day-chips">{["Pzt", "Sal", "Çar", "Per", "Cum"].map((day) => <button type="button" className={repeatDays.includes(day) ? "active" : ""} onClick={() => setRepeatDays((items) => items.includes(day) ? items.filter((item) => item !== day) : [...items, day])} key={day}>{day}</button>)}</div>}
+      <footer><button type="button" className="secondary" onClick={onClose} disabled={saving}>Vazgeç</button><button type="button" className="primary" onClick={() => void save()} disabled={saving || !title.trim() || !owner || !dueBase.trim()}>{saving ? "Kaydediliyor…" : "Değişiklikleri Kaydet"}</button></footer>
+    </div>
+  </div>;
+}
+
+function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, onSaveDescription, onEditTask, onDeleteTask, team = [], tasks = [], setTasks }: { employee?: boolean; title?: string; onCreate?: (date?: string) => void; onToggleDone?: (task: Task, date: string) => void; onSaveDescription?: (task: Task, description: string) => Promise<void>; onEditTask?: (selected: Task, updated: Task) => Promise<void>; onDeleteTask?: (task: Task) => Promise<void>; team?: TeamMember[]; tasks?: Task[]; setTasks: React.Dispatch<React.SetStateAction<Task[]>> }) {
   const [personIndex, setPersonIndex] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
   const [query, setQuery] = useState("");
@@ -1307,6 +1416,8 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, onSav
   const [editingDescriptionKey, setEditingDescriptionKey] = useState("");
   const [descriptionDraft, setDescriptionDraft] = useState("");
   const [descriptionSaving, setDescriptionSaving] = useState(false);
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [deletingTaskKey, setDeletingTaskKey] = useState("");
   const people = ["Tüm Çalışanlar"];
   const currentMonday = new Date();
   currentMonday.setHours(12, 0, 0, 0);
@@ -1445,7 +1556,11 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, onSav
                           <div><small>{descriptionDraft.length}/1000</small><button type="button" onClick={() => setEditingDescriptionKey("")} disabled={descriptionSaving}>Vazgeç</button><button type="button" disabled={descriptionSaving} onClick={async () => { setDescriptionSaving(true); try { await onSaveDescription?.(task, descriptionDraft.trim()); setEditingDescriptionKey(""); } catch { /* Hata üst bildirimde gösterilir; düzenleme açık kalır. */ } finally { setDescriptionSaving(false); } }}>{descriptionSaving ? "Kaydediliyor…" : "Kaydet"}</button></div>
                         </div>}
                       </div>
-                      <button type="button" className="calendar-task-complete" onClick={() => toggleDone(task, weekDates[di])}>{done ? "Geri al" : "Tamamla"}</button>
+                      <div className="calendar-task-actions">
+                        {!employee && onEditTask && <button type="button" className="calendar-task-edit" aria-label={`${taskShortTitle(task)} işini düzenle`} onClick={() => setEditingTask(task)}><Edit3 size={12} /></button>}
+                        {!employee && onDeleteTask && <button type="button" className="calendar-task-delete" aria-label={`${taskShortTitle(task)} işini sil`} disabled={deletingTaskKey === taskKey} onClick={async () => { if (!confirm(`${taskShortTitle(task)} işi takvimden silinsin mi?`)) return; setDeletingTaskKey(taskKey); try { await onDeleteTask(task); } catch { /* Üst bildirim hatayı açıklar. */ } finally { setDeletingTaskKey(""); } }}><Trash2 size={12} /></button>}
+                        <button type="button" className="calendar-task-complete" onClick={() => toggleDone(task, weekDates[di])}>{done ? "Geri al" : "Tamamla"}</button>
+                      </div>
                     </article>;
                   })}
                   {!sectionTasks.length && <small className="calendar-company-empty">Görev yok</small>}
@@ -1462,6 +1577,7 @@ function WeeklyCalendar({ employee = false, title, onCreate, onToggleDone, onSav
           </div>;
         })}
       </div>
+      {editingTask && onEditTask && <CalendarTaskEditModal task={editingTask} team={team} onClose={() => setEditingTask(null)} onSave={(updated) => onEditTask(editingTask, updated)} />}
     </>
   );
 }
@@ -2833,16 +2949,16 @@ function AdsPage() {
   );
 }
 
-function FinanceTransactionModal({ onClose, onSave }: { onClose: () => void; onSave: (item: FinanceTransaction) => void }) {
-  const [title, setTitle] = useState("");
-  const [type, setType] = useState<FinanceTransaction["type"]>("Gelir");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [status, setStatus] = useState<FinanceTransaction["status"]>("Ödendi");
-  const [note, setNote] = useState("");
+function FinanceTransactionModal({ item, onClose, onSave }: { item?: FinanceTransaction; onClose: () => void; onSave: (item: FinanceTransaction) => void }) {
+  const [title, setTitle] = useState(item?.title || "");
+  const [type, setType] = useState<FinanceTransaction["type"]>(item?.type || "Gelir");
+  const [amount, setAmount] = useState(item ? String(item.amount) : "");
+  const [date, setDate] = useState(item?.date || localDateKey());
+  const [status, setStatus] = useState<FinanceTransaction["status"]>(item?.status || "Ödendi");
+  const [note, setNote] = useState(item?.note || "");
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-    <form className="modal" onSubmit={(event) => { event.preventDefault(); const numericAmount = Number(amount); if (!numericAmount || numericAmount <= 0) return; onSave({ id: Date.now(), title: title.trim(), type, amount: numericAmount, date, status, note: note.trim() }); onClose(); }}>
-      <header><div><h2>Yeni Gelir / Gider</h2><p>Nakit hareketini ve ödeme durumunu kaydedin.</p></div><button type="button" onClick={onClose}><X size={18} /></button></header>
+    <form className="modal" onSubmit={(event) => { event.preventDefault(); const numericAmount = Number(amount); if (!numericAmount || numericAmount <= 0) return; onSave({ id: item?.id || Date.now(), title: title.trim(), type, amount: numericAmount, date, status, note: note.trim() }); onClose(); }}>
+      <header><div><h2>{item ? "İşlemi Düzenle" : "Yeni Gelir / Gider"}</h2><p>Nakit hareketini ve ödeme durumunu kaydedin.</p></div><button type="button" onClick={onClose}><X size={18} /></button></header>
       <div className="form-grid">
         <label className="full">İşlem açıklaması<input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Örn. Ağustos hizmet ödemesi" /></label>
         <label>İşlem türü<select value={type} onChange={(e) => setType(e.target.value as FinanceTransaction["type"])}><option>Gelir</option><option>Gider</option></select></label>
@@ -2851,19 +2967,47 @@ function FinanceTransactionModal({ onClose, onSave }: { onClose: () => void; onS
         <label>Durum<select value={status} onChange={(e) => setStatus(e.target.value as FinanceTransaction["status"])}><option>Ödendi</option><option>Bekliyor</option></select></label>
         <label className="full">Not<textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="İsteğe bağlı not..." /></label>
       </div>
-      <footer><button type="button" className="secondary" onClick={onClose}>Vazgeç</button><button className="primary" type="submit">İşlemi Kaydet</button></footer>
+      <footer><button type="button" className="secondary" onClick={onClose}>Vazgeç</button><button className="primary" type="submit">{item ? "Değişiklikleri Kaydet" : "İşlemi Kaydet"}</button></footer>
     </form>
   </div>;
 }
 
 function FinancePage({ transactions, setTransactions }: { transactions: FinanceTransaction[]; setTransactions: React.Dispatch<React.SetStateAction<FinanceTransaction[]>> }) {
-  const [open, setOpen] = useState(false);
+  const [modal, setModal] = useState<"new" | FinanceTransaction | null>(null);
   const paidIncome = transactions.filter((item) => item.type === "Gelir" && item.status === "Ödendi").reduce((sum, item) => sum + item.amount, 0);
   const paidExpense = transactions.filter((item) => item.type === "Gider" && item.status === "Ödendi").reduce((sum, item) => sum + item.amount, 0);
   const expectedIncome = transactions.filter((item) => item.type === "Gelir" && item.status === "Bekliyor").reduce((sum, item) => sum + item.amount, 0);
   const upcomingExpense = transactions.filter((item) => item.type === "Gider" && item.status === "Bekliyor").reduce((sum, item) => sum + item.amount, 0);
   const balance = paidIncome - paidExpense;
   const projected = balance + expectedIncome - upcomingExpense;
+  const cashFlow = [...transactions]
+    .filter((item) => item.status === "Ödendi" && /^\d{4}-\d{2}-\d{2}$/.test(item.date))
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .reduce<Array<{ date: string; income: number; expense: number; balance: number }>>((rows, item) => {
+      const last = rows.at(-1);
+      if (last?.date === item.date) {
+        if (item.type === "Gelir") last.income += item.amount;
+        else last.expense += item.amount;
+        last.balance = last.income - last.expense + (rows.at(-2)?.balance || 0);
+        return rows;
+      }
+      const income = item.type === "Gelir" ? item.amount : 0;
+      const expense = item.type === "Gider" ? item.amount : 0;
+      return [...rows, { date: item.date, income, expense, balance: (last?.balance || 0) + income - expense }];
+    }, []);
+  const chartRows = cashFlow.slice(-12);
+  const chartValues = chartRows.flatMap((row) => [row.balance, row.income, -row.expense, 0]);
+  const chartMin = Math.min(...chartValues, 0);
+  const chartMax = Math.max(...chartValues, 1);
+  const chartY = (value: number) => 195 - ((value - chartMin) / Math.max(1, chartMax - chartMin)) * 170;
+  const chartPoints = (value: (row: (typeof chartRows)[number]) => number) => chartRows
+    .map((row, index) => `${chartRows.length === 1 ? 350 : (index / (chartRows.length - 1)) * 700},${chartY(value(row))}`)
+    .join(" ");
+  const saveTransaction = (item: FinanceTransaction) => setTransactions((items) =>
+    items.some((existing) => existing.id === item.id)
+      ? items.map((existing) => existing.id === item.id ? item : existing)
+      : [item, ...items],
+  );
   return (
     <>
       <div className="page-title">
@@ -2873,7 +3017,7 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
         </div>
         <button
           className="primary"
-          onClick={() => setOpen(true)}
+          onClick={() => setModal("new")}
         >
           <Plus size={18} /> Yeni İşlem
         </button>
@@ -2908,27 +3052,17 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
       </div>
       <div className="finance-grid">
         <Panel title="Nakit Akış Grafiği">
-          <div className="line-chart">
+          <div className="line-chart cash-flow-chart">
+            {chartRows.length === 0 ? <div className="empty-state"><p>Grafik için ödenmiş ve tarihli işlem ekleyin.</p></div> : <>
             <svg viewBox="0 0 700 220" preserveAspectRatio="none">
-              <polyline
-                points="0,195 700,195"
-                fill="none"
-                stroke="#1d6ff2"
-                strokeWidth="5"
-              />
-              <polyline
-                points="0,195 700,195"
-                fill="none"
-                stroke="#1fa85b"
-                strokeWidth="4"
-              />
-              <polyline
-                points="0,195 700,195"
-                fill="none"
-                stroke="#ef4444"
-                strokeWidth="3"
-              />
+              <line x1="0" y1={chartY(0)} x2="700" y2={chartY(0)} stroke="#aab5c5" strokeDasharray="8 7" />
+              <polyline points={chartPoints((row) => row.balance)} fill="none" stroke="#1d6ff2" strokeWidth="5" strokeLinejoin="round" strokeLinecap="round" />
+              <polyline points={chartPoints((row) => row.income)} fill="none" stroke="#1fa85b" strokeWidth="3" strokeLinejoin="round" />
+              <polyline points={chartPoints((row) => -row.expense)} fill="none" stroke="#ef4444" strokeWidth="3" strokeLinejoin="round" />
             </svg>
+            <div className="chart-labels">{chartRows.map((row) => <small key={row.date}>{new Date(`${row.date}T12:00:00`).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit" })}</small>)}</div>
+            <div className="chart-legend"><span className="balance">Bakiye</span><span className="income">Gelir</span><span className="expense">Gider</span></div>
+            </>}
           </div>
         </Panel>
         <Panel title="Son İşlemler">
@@ -2937,120 +3071,84 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
               <div key={x.id}>
                 <span>{x.title}<small>{new Date(`${x.date}T12:00:00`).toLocaleDateString("tr-TR")} · {x.status}</small></span>
                 <Pill tone={x.type === "Gelir" ? "green" : "red"}>{x.type}</Pill>
-                <b>{x.type === "Gider" ? "-" : "+"}{tl(x.amount)} <button aria-label={`${x.title} işlemini sil`} onClick={() => setTransactions((items) => items.filter((item) => item.id !== x.id))}><Trash2 size={14} /></button></b>
+                <b>{x.type === "Gider" ? "-" : "+"}{tl(x.amount)} <span className="transaction-actions"><button aria-label={`${x.title} işlemini düzenle`} onClick={() => setModal(x)}><Edit3 size={14} /></button><button aria-label={`${x.title} işlemini sil`} onClick={() => confirm(`${x.title} işlemi silinsin mi?`) && setTransactions((items) => items.filter((item) => item.id !== x.id))}><Trash2 size={14} /></button></span></b>
               </div>
             ))}
           </div>
         </Panel>
       </div>
-      {open && <FinanceTransactionModal onClose={() => setOpen(false)} onSave={(item) => setTransactions((items) => [item, ...items])} />}
+      {modal && <FinanceTransactionModal item={modal === "new" ? undefined : modal} onClose={() => setModal(null)} onSave={saveTransaction} />}
     </>
   );
 }
 
-function ReportsPage() {
-  return (
-    <>
-      <div className="page-title">
-        <div>
-          <h1>Raporlar ve Bildirimler</h1>
-          <p>
-            İş süreçlerinizi analiz edin, performansı ve gecikmeleri izleyin.
-          </p>
-        </div>
-        <button
-          className="secondary"
-          onClick={() =>
-            downloadCsvFile("isletmem-raporu.csv", [
-              ["Gösterge", "Değer"],
-              ["Görev Tamamlama", "%0"],
-              ["Gecikme Oranı", "%0"],
-              ["Ortalama Süre", "0 gün"],
-            ])
-          }
-        >
-          Excel İndir
-        </button>
-      </div>
-      <div className="kpi-grid">
-        <Kpi
-          label="Görev Tamamlama"
-          value="%0"
-          note="Henüz veri yok"
-          icon={<CheckCircle2 />}
-        />
-        <Kpi
-          label="Gecikme Oranı"
-          value="%0"
-          note="Henüz veri yok"
-          tone="red"
-          icon={<Clock3 />}
-        />
-        <Kpi
-          label="Ortalama Süre"
-          value="0 gün"
-          note="Henüz veri yok"
-          tone="amber"
-          icon={<Activity />}
-        />
-        <Kpi
-          label="Gelir / Gider"
-          value="₺0"
-          note="Net sonuç"
-          tone="green"
-          icon={<Wallet />}
-        />
-      </div>
-      <div className="report-grid">
-        <Panel title="Çalışan Performansı">
-          <div className="channel-bars">
-            {employees.map((e) => (
-              <div key={e[0]}>
-                <span>{e[0]}</span>
-                <i>
-                  <b style={{ width: `${e[3]}%` }} />
-                </i>
-                <small>%{e[3]}</small>
-              </div>
-            ))}
-          </div>
-        </Panel>
-        <Panel title="Departman İş Yükü">
-          <div className="donut">
-            <span>
-              0<small>Görev</small>
-            </span>
-          </div>
-        </Panel>
-        <Panel title="Haftalık Tamamlanan / Geciken">
-          <MiniBars />
-        </Panel>
-      </div>
-      <Panel title="Detaylı Aktivite Raporu">
-        <div className="activity-table">
-          {initialTasks.slice(0, 6).map((t) => (
-            <div key={t.id}>
-              <span>28 Mayıs 2026</span>
-              <b>{t.title}</b>
-              <span>{t.category}</span>
-              <span>{t.owner}</span>
-              <Pill
-                tone={
-                  t.status === "Tamamlandı"
-                    ? "green"
-                    : t.status === "Kontrol"
-                      ? "amber"
-                      : "blue"
-                }
-              >
-                {t.status}
-              </Pill>
-            </div>
-          ))}
-        </div>
-      </Panel>
-    </>
-  );
+function ReportsPage({ tasks, clients, team, transactions }: { tasks: Task[]; clients: ClientCompany[]; team: TeamMember[]; transactions: FinanceTransaction[] }) {
+  const [scope, setScope] = useState<"general" | "company" | "employee">("general");
+  const [companyId, setCompanyId] = useState<number | null>(clients[0]?.id || null);
+  const [employeeName, setEmployeeName] = useState(team[0]?.name || "");
+  const selectedCompany = clients.find((client) => client.id === companyId);
+  const scopedTasks = tasks.filter((task) => scope === "company" && selectedCompany
+    ? taskBelongsToClient(task, selectedCompany)
+    : scope === "employee" ? task.owner === employeeName : true);
+  const completed = scopedTasks.filter((task) => task.status === "Tamamlandı").length;
+  const overdue = scopedTasks.filter((task) => task.status !== "Tamamlandı" && /^\d{4}-\d{2}-\d{2}/.test(task.due) && task.due.slice(0, 10) < localDateKey()).length;
+  const completionRate = scopedTasks.length ? Math.round((completed / scopedTasks.length) * 100) : 0;
+  const overdueRate = scopedTasks.length ? Math.round((overdue / scopedTasks.length) * 100) : 0;
+  const averageProgress = scopedTasks.length ? Math.round(scopedTasks.reduce((sum, task) => sum + task.progress, 0) / scopedTasks.length) : 0;
+  const paidIncome = transactions.filter((item) => item.type === "Gelir" && item.status === "Ödendi").reduce((sum, item) => sum + item.amount, 0);
+  const paidExpense = transactions.filter((item) => item.type === "Gider" && item.status === "Ödendi").reduce((sum, item) => sum + item.amount, 0);
+  const reportFinancialValue = scope === "company" ? selectedCompany?.monthlyFee || 0 : paidIncome - paidExpense;
+  const categoryRows = Object.entries(scopedTasks.reduce<Record<string, number>>((rows, task) => ({ ...rows, [task.category]: (rows[task.category] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
+  const chartColors = ["#0b6cf2", "#1caf68", "#f3ae32", "#7c5ce0", "#ef5b67", "#32a6a1"];
+  let donutOffset = 0;
+  const donutBackground = scopedTasks.length ? `conic-gradient(${categoryRows.map(([, count], index) => {
+    const start = donutOffset;
+    donutOffset += (count / scopedTasks.length) * 100;
+    return `${chartColors[index % chartColors.length]} ${start}% ${donutOffset}%`;
+  }).join(",")})` : "#e8edf4";
+  const performanceRows = Array.from(new Set([employeeName, ...team.map((member) => member.name), ...scopedTasks.map((task) => task.owner)]))
+    .filter(Boolean)
+    .map((name) => {
+      const personTasks = scopedTasks.filter((task) => task.owner === name);
+      const personCompleted = personTasks.filter((task) => task.status === "Tamamlandı").length;
+      return { name, total: personTasks.length, rate: personTasks.length ? Math.round((personCompleted / personTasks.length) * 100) : 0 };
+    })
+    .filter((row) => row.total > 0 || (scope === "employee" && row.name === employeeName));
+  const weekdayRows = ["Pzt", "Sal", "Çar", "Per", "Cum"].map((shortDay, index) => {
+    const longDay = days[index];
+    const dayTasks = scopedTasks.filter((task) => task.repeatDays?.includes(shortDay) || task.due === longDay || task.due.startsWith(`${longDay} `));
+    return { label: shortDay, completed: dayTasks.filter((task) => task.status === "Tamamlandı" || Boolean(task.completedDates?.length)).length, pending: dayTasks.filter((task) => task.status !== "Tamamlandı").length };
+  });
+  const weeklyMax = Math.max(1, ...weekdayRows.flatMap((row) => [row.completed, row.pending]));
+  const scopeTitle = scope === "company" ? selectedCompany?.name || "Firma" : scope === "employee" ? employeeName || "Çalışan" : "Şirket Geneli";
+  const exportReport = () => downloadCsvFile(`rapor-${normalizeSearchText(scopeTitle) || "genel"}.csv`, [
+    ["Rapor", scopeTitle], ["Görev Sayısı", String(scopedTasks.length)], ["Tamamlama Oranı", `%${completionRate}`],
+    ["Gecikme Oranı", `%${overdueRate}`], ["Ortalama İlerleme", `%${averageProgress}`],
+    [scope === "company" ? "Aylık Sözleşme" : "Net Gelir / Gider", String(reportFinancialValue)], [],
+    ["Görev", "Kategori", "Sorumlu", "Plan", "Durum", "Öncelik", "İlerleme"],
+    ...scopedTasks.map((task) => [task.title, task.category, task.owner, task.due, task.status, task.priority, `%${task.progress}`]),
+  ]);
+  return <>
+    <div className="page-title"><div><h1>Raporlar ve Bildirimler</h1><p>Şirket, firma ve çalışan performansını gerçek iş verileriyle analiz edin.</p></div><button className="secondary" onClick={exportReport}><FileSpreadsheet size={17} /> Raporu İndir</button></div>
+    <div className="report-toolbar">
+      <div className="report-scope-tabs"><button className={scope === "general" ? "active" : ""} onClick={() => setScope("general")}>Genel Rapor</button><button className={scope === "company" ? "active" : ""} onClick={() => setScope("company")}>Firma Odaklı</button><button className={scope === "employee" ? "active" : ""} onClick={() => setScope("employee")}>Çalışan Odaklı</button></div>
+      {scope === "company" && <label>Firma<select value={companyId || ""} onChange={(event) => setCompanyId(Number(event.target.value))}>{clients.map((client) => <option value={client.id} key={client.id}>{client.name}</option>)}</select></label>}
+      {scope === "employee" && <label>Çalışan<select value={employeeName} onChange={(event) => setEmployeeName(event.target.value)}>{team.map((member) => <option value={member.name} key={member.id}>{member.name}</option>)}</select></label>}
+      <Pill tone="blue">{scopeTitle}</Pill>
+    </div>
+    <div className="kpi-grid">
+      <Kpi label="Görev Tamamlama" value={`%${completionRate}`} note={`${completed}/${scopedTasks.length} görev tamamlandı`} icon={<CheckCircle2 />} />
+      <Kpi label="Gecikme Oranı" value={`%${overdueRate}`} note={`${overdue} gecikmiş görev`} tone="red" icon={<Clock3 />} />
+      <Kpi label="Ortalama İlerleme" value={`%${averageProgress}`} note={`${scopedTasks.length} görev üzerinden`} tone="amber" icon={<Activity />} />
+      <Kpi label={scope === "company" ? "Aylık Sözleşme" : "Gelir / Gider"} value={tl(reportFinancialValue)} note={scope === "company" ? "Firma paket bedeli" : "Ödenmiş işlemler net sonucu"} tone="green" icon={<Wallet />} />
+    </div>
+    <div className="report-grid">
+      <Panel title={scope === "employee" ? "Çalışan Performansı" : "Ekip Performansı"}><div className="channel-bars">{performanceRows.map((row) => <div key={row.name}><span>{row.name}</span><i><b style={{ width: `${row.rate}%` }} /></i><small>%{row.rate} · {row.total}</small></div>)}{!performanceRows.length && <div className="empty-state"><p>Bu kapsamda çalışan görevi yok.</p></div>}</div></Panel>
+      <Panel title="Departman İş Yükü"><div className="donut" style={{ background: donutBackground }}><span>{scopedTasks.length}<small>Görev</small></span></div><div className="report-legend">{categoryRows.slice(0, 6).map(([category, count], index) => <span key={category}><i style={{ background: chartColors[index % chartColors.length] }} />{category}<b>{count}</b></span>)}</div></Panel>
+      <Panel title="Haftalık Tamamlanan / Bekleyen"><div className="weekly-report-bars">{weekdayRows.map((row) => <div key={row.label}><section><i className="done" style={{ height: `${Math.max(4, (row.completed / weeklyMax) * 100)}%` }} title={`${row.completed} tamamlanan`} /><i className="pending" style={{ height: `${Math.max(4, (row.pending / weeklyMax) * 100)}%` }} title={`${row.pending} bekleyen`} /></section><b>{row.label}</b><small>{row.completed}/{row.pending}</small></div>)}</div><div className="chart-legend"><span className="income">Tamamlanan</span><span className="expense">Bekleyen</span></div></Panel>
+    </div>
+    <Panel title="Detaylı Aktivite Raporu"><div className="activity-table"><div className="activity-table-head"><b>Plan</b><b>Görev</b><b>Kategori</b><b>Sorumlu</b><b>Durum</b></div>{scopedTasks.slice().sort((a, b) => a.due.localeCompare(b.due, "tr")).map((task) => <div key={task.id}><span>{task.due}</span><b>{task.title}</b><span>{task.category}</span><span>{task.owner}</span><Pill tone={task.status === "Tamamlandı" ? "green" : task.status === "Kontrol" ? "amber" : "blue"}>{task.status}</Pill></div>)}{!scopedTasks.length && <div className="empty-state"><p>Seçilen rapor kapsamında görev bulunamadı.</p></div>}</div></Panel>
+  </>;
 }
 
 function EmployeeHome({
@@ -4458,11 +4556,13 @@ function ClientCompaniesPageV2({
   clients,
   setClients,
   onSaveClient,
+  onDeleteClient,
   onCreateTasks,
 }: {
   clients: ClientCompany[];
   setClients: React.Dispatch<React.SetStateAction<ClientCompany[]>>;
   onSaveClient: (client: ClientCompany) => Promise<void>;
+  onDeleteClient: (client: ClientCompany) => Promise<void>;
   onCreateTasks: (client: ClientCompany) => void;
 }) {
   const [modal, setModal] = useState<"new" | "edit" | "appointment" | null>(
@@ -4713,10 +4813,14 @@ function ClientCompaniesPageV2({
               </button>
               <button
                 className="danger-icon"
-                onClick={() => {
+                onClick={async () => {
                   if (confirm(`${selected.name} silinsin mi?`)) {
-                    setClients((x) => x.filter((y) => y.id !== selected.id));
-                    setSelectedId(null);
+                    try {
+                      await onDeleteClient(selected);
+                      setSelectedId(null);
+                    } catch {
+                      window.alert("Firma silinemedi. Bağlantınızı ve Firestore erişimini kontrol edin.");
+                    }
                   }
                 }}
               >
@@ -6519,6 +6623,7 @@ export default function DashboardApp({
         : "Ana Sayfam",
   );
   const [tasks, setTasks] = useState<Task[]>(initialTasks);
+  const [suppressedPlanItemKeys, setSuppressedPlanItemKeys] = useState<string[]>([]);
   const [clients, setClients] = useState<ClientCompany[]>(initialClients);
   const [leads, setLeads] = useState<SalesLead[]>(initialLeads);
   const [calls, setCalls] = useState<CallRecord[]>([]);
@@ -6595,7 +6700,7 @@ export default function DashboardApp({
         const data = snapshot.data();
         if (session.role === "owner" && data.schemaVersion !== 2) {
           void setDoc(stateRef, {
-            tasks: [], clients: [], leads: [], calls: [], team: [], notifications: [], workRecords: {},
+            tasks: [], suppressedPlanItemKeys: [], clients: [], leads: [], calls: [], team: [], notifications: [], workRecords: {},
             schemaVersion: 2, updatedAt: serverTimestamp(), updatedBy: session.uid,
           }).catch((error) => reportFirestoreError("Dashboard başlangıcı", error));
           void setDoc(
@@ -6642,8 +6747,10 @@ export default function DashboardApp({
         }
         const sharedClients = (data.clients || []) as ClientCompany[];
         const sharedTeam = (data.team || []) as TeamMember[];
+        const remoteSuppressedPlanItemKeys = (data.suppressedPlanItemKeys || []) as string[];
         const payload = {
-          tasks: syncClientPlanTasks(dedupeGeneratedTasks((data.tasks || []) as Task[]), sharedClients, sharedTeam),
+          tasks: syncClientPlanTasks(dedupeGeneratedTasks((data.tasks || []) as Task[]), sharedClients, sharedTeam, remoteSuppressedPlanItemKeys),
+          suppressedPlanItemKeys: remoteSuppressedPlanItemKeys,
           clients: sharedClients,
           leads: data.leads || [],
           calls: data.calls || [],
@@ -6657,6 +6764,7 @@ export default function DashboardApp({
         };
         lastCloudPayload.current = JSON.stringify({
           tasks: payload.tasks,
+          suppressedPlanItemKeys: payload.suppressedPlanItemKeys,
           clients: payload.clients,
           leads: payload.leads,
           calls: payload.calls,
@@ -6667,6 +6775,7 @@ export default function DashboardApp({
           schemaVersion: payload.schemaVersion,
         });
         setTasks(payload.tasks);
+        setSuppressedPlanItemKeys(payload.suppressedPlanItemKeys);
         setClients(sharedClients.map((client) => ({
           ...client,
           monthlyFee: session.role === "owner" ? clientFees.current[client.id] || 0 : 0,
@@ -6751,7 +6860,7 @@ export default function DashboardApp({
   useEffect(() => {
     if (!cloudReady) return;
     const sharedClients = clients.map((client) => ({ ...client, monthlyFee: 0 }));
-    const payload = { tasks, clients: sharedClients, leads, calls, team, notifications, roleDefinitions, captureRequest, schemaVersion: 2 };
+    const payload = { tasks, suppressedPlanItemKeys, clients: sharedClients, leads, calls, team, notifications, roleDefinitions, captureRequest, schemaVersion: 2 };
     const serialized = JSON.stringify(payload);
     if (serialized === lastCloudPayload.current) return;
     const timer = window.setTimeout(async () => {
@@ -6772,7 +6881,7 @@ export default function DashboardApp({
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [calls, captureRequest, clients, cloudReady, leads, notifications, reportFirestoreError, roleDefinitions, session.companyId, session.uid, syncRetry, tasks, team]);
+  }, [calls, captureRequest, clients, cloudReady, leads, notifications, reportFirestoreError, roleDefinitions, session.companyId, session.uid, suppressedPlanItemKeys, syncRetry, tasks, team]);
   useEffect(() => {
     if (!financeReady || session.role !== "owner") return;
     const payload = {
@@ -6905,6 +7014,50 @@ export default function DashboardApp({
       throw error;
     }
   };
+  const removeClientCompany = async (client: ClientCompany) => {
+    const stateRef = doc(db, "companies", session.companyId, "state", "dashboard");
+    const financeRef = doc(db, "companies", session.companyId, "private", "finance");
+    try {
+      const result = await runTransaction(db, async (transaction) => {
+        const [stateSnapshot, financeSnapshot] = await Promise.all([
+          transaction.get(stateRef),
+          transaction.get(financeRef),
+        ]);
+        if (!stateSnapshot.exists()) throw new Error("Dashboard verisi bulunamadı");
+        const state = stateSnapshot.data();
+        const remoteClients = (state.clients || []) as ClientCompany[];
+        const remoteTasks = (state.tasks || []) as Task[];
+        const remoteSuppressed = (state.suppressedPlanItemKeys || []) as string[];
+        const nextClients = remoteClients.filter((item) => item.id !== client.id);
+        const nextTasks = remoteTasks.filter((task) => !taskBelongsToClient(task, client));
+        const nextSuppressed = remoteSuppressed.filter((key) => !key.startsWith(`${client.id}:`));
+        const finance = financeSnapshot.data() || {};
+        const nextFees = { ...((finance.clientFees || {}) as Record<string, number>) };
+        delete nextFees[String(client.id)];
+        transaction.set(stateRef, {
+          clients: nextClients.map((item) => ({ ...item, monthlyFee: 0 })),
+          tasks: nextTasks,
+          suppressedPlanItemKeys: nextSuppressed,
+          updatedAt: serverTimestamp(),
+          updatedBy: session.uid,
+        }, { merge: true });
+        transaction.set(financeRef, {
+          clientFees: nextFees,
+          updatedAt: serverTimestamp(),
+          updatedBy: session.uid,
+        }, { merge: true });
+        return { nextClients, nextTasks, nextSuppressed, nextFees };
+      });
+      clientFees.current = result.nextFees;
+      setClients(result.nextClients.map((item) => ({ ...item, monthlyFee: result.nextFees[String(item.id)] || 0 })));
+      setTasks(result.nextTasks);
+      setSuppressedPlanItemKeys(result.nextSuppressed);
+      setSyncError("");
+    } catch (error) {
+      reportFirestoreError("Firma ve bağlı işler", error);
+      throw error;
+    }
+  };
   useEffect(() => {
     const fresh = clients.filter(
       (c) => !knownClientIds.current.has(c.id) && Date.now() - c.id < 15000,
@@ -6923,12 +7076,12 @@ export default function DashboardApp({
   useEffect(() => {
     if (!cloudReady || session.role !== "owner") return;
     const timer = window.setTimeout(() => setTasks((items) => {
-        const synced = syncClientPlanTasks(items, clients, team);
+        const synced = syncClientPlanTasks(items, clients, team, suppressedPlanItemKeys);
         const changed = JSON.stringify(synced) !== JSON.stringify(items);
         return changed ? synced : items;
       }), 0);
     return () => window.clearTimeout(timer);
-  }, [clients, cloudReady, session.role, team]);
+  }, [clients, cloudReady, session.role, suppressedPlanItemKeys, team]);
   useEffect(() => {
     if (!cloudReady || session.role !== "owner") return;
     const today = localDateKey();
@@ -7035,6 +7188,58 @@ export default function DashboardApp({
     } catch (error) {
       setTasks((items) => items.map((task) => sameTask(task, selected) ? { ...task, description: previousDescription } : task));
       reportFirestoreError("Görev açıklaması", error);
+      throw error;
+    }
+  }, [reportFirestoreError, session.companyId, session.uid]);
+  const saveCalendarTask = useCallback(async (selected: Task, updated: Task) => {
+    const stateRef = doc(db, "companies", session.companyId, "state", "dashboard");
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(stateRef);
+        if (!snapshot.exists()) throw new Error("Dashboard verisi bulunamadı");
+        const remoteTasks = (snapshot.data().tasks || []) as Task[];
+        let found = false;
+        const nextTasks = remoteTasks.map((task) => {
+          if (!sameTask(task, selected)) return task;
+          found = true;
+          return { ...updated, id: task.id, planItemKey: task.planItemKey, sourceClientId: task.sourceClientId };
+        });
+        if (!found) throw new Error("Düzenlenecek görev bulunamadı");
+        transaction.set(stateRef, { tasks: nextTasks, updatedAt: serverTimestamp(), updatedBy: session.uid }, { merge: true });
+      });
+      setTasks((items) => items.map((task) => sameTask(task, selected) ? updated : task));
+      setSyncError("");
+    } catch (error) {
+      reportFirestoreError("Takvim görevi", error);
+      throw error;
+    }
+  }, [reportFirestoreError, session.companyId, session.uid]);
+  const deleteCalendarTask = useCallback(async (selected: Task) => {
+    const stateRef = doc(db, "companies", session.companyId, "state", "dashboard");
+    try {
+      const nextSuppressed = await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(stateRef);
+        if (!snapshot.exists()) throw new Error("Dashboard verisi bulunamadı");
+        const state = snapshot.data();
+        const remoteTasks = (state.tasks || []) as Task[];
+        const remoteSuppressed = new Set((state.suppressedPlanItemKeys || []) as string[]);
+        if (selected.planItemKey) remoteSuppressed.add(selected.planItemKey);
+        const nextTasks = remoteTasks.filter((task) => !sameTask(task, selected));
+        if (nextTasks.length === remoteTasks.length) throw new Error("Silinecek görev bulunamadı");
+        const suppressed = [...remoteSuppressed];
+        transaction.set(stateRef, {
+          tasks: nextTasks,
+          suppressedPlanItemKeys: suppressed,
+          updatedAt: serverTimestamp(),
+          updatedBy: session.uid,
+        }, { merge: true });
+        return suppressed;
+      });
+      setTasks((items) => items.filter((task) => !sameTask(task, selected)));
+      setSuppressedPlanItemKeys(nextSuppressed);
+      setSyncError("");
+    } catch (error) {
+      reportFirestoreError("Takvim görevi silme", error);
       throw error;
     }
   }, [reportFirestoreError, session.companyId, session.uid]);
@@ -7539,13 +7744,14 @@ export default function DashboardApp({
       return <SimplePage title={page} session={session} />;
     }
     if (page === "Genel Bakış")
-      return <OwnerDashboard tasks={tasks} onNavigate={setPage} />;
+      return <OwnerDashboard tasks={tasks} transactions={transactions} onNavigate={setPage} />;
     if (page === "Müşteri Firmalar")
       return (
         <ClientCompaniesPageV2
           clients={clients}
           setClients={setClients}
           onSaveClient={saveClientCompany}
+          onDeleteClient={removeClientCompany}
           onCreateTasks={createClientWeek}
         />
       );
@@ -7559,7 +7765,7 @@ export default function DashboardApp({
           onAdded={notifyLeadAssignments}
         />
       );
-    if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onSaveDescription={saveCalendarDescription} onCreate={(date) => openTaskModal("Genel", date)} />;
+    if (page === "Haftalık Takvim") return <WeeklyCalendar tasks={tasks} team={team} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onSaveDescription={saveCalendarDescription} onEditTask={saveCalendarTask} onDeleteTask={deleteCalendarTask} onCreate={(date) => openTaskModal("Genel", date)} />;
     if (page === "Çalışanlar")
       return <TeamManagementPage team={team} tasks={tasks} onSaveMember={saveTeamMember} onToggleMember={(member) => saveTeamMember(member, member)} onToggleCapture={(member) => saveTeamMember(member, member)} onRemove={removeTeamMember} roles={teamAssignableRoles} />;
     if (page === "Mesai & Ekran Takibi")
@@ -7573,7 +7779,7 @@ export default function DashboardApp({
         />
       );
     if (page === "Roller ve Yetkiler") return <RolesPage roles={roleDefinitions} setRoles={setRoleDefinitions} onSave={saveRoleDefinitions} team={team} />;
-    if (page === "Video Edit") return <WeeklyCalendar title="Video Edit Haftalık Takvimi" tasks={tasks.filter((task) => task.category === "Video Edit")} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onSaveDescription={saveCalendarDescription} onCreate={(date) => openTaskModal("Video Edit", date)} />;
+    if (page === "Video Edit") return <WeeklyCalendar title="Video Edit Haftalık Takvimi" tasks={tasks.filter((task) => task.category === "Video Edit")} team={team} setTasks={setTasks} onToggleDone={saveCalendarCompletion} onSaveDescription={saveCalendarDescription} onEditTask={saveCalendarTask} onDeleteTask={deleteCalendarTask} onCreate={(date) => openTaskModal("Video Edit", date)} />;
     if (page === "Yazılım") return <DepartmentPage kind="software" tasks={tasks} setTasks={setTasks} onCreate={(category) => openTaskModal(category)} />;
     if (page === "Telefon Aramaları") return <CallsPage salesPeople={salesPeople} calls={calls} setCalls={setCalls} />;
     if (page === "SEO & Reklam") return <AdsPage />;
@@ -7592,7 +7798,7 @@ export default function DashboardApp({
           onDelete={deleteNotifications}
         />
       );
-    if (page === "Raporlar") return <ReportsPage />;
+    if (page === "Raporlar") return <ReportsPage tasks={tasks} clients={clients} team={team} transactions={transactions} />;
     return <SimplePage title={page} session={session} />;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [

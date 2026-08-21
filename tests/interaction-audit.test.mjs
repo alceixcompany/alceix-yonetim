@@ -196,6 +196,57 @@ test("weekly calendar shows tasks on their real day and completes them inline", 
   assert.doesNotMatch(source, /const weekStarts = \[/);
 });
 
+test("deleting a client also removes its calendar work and finance entry", () => {
+  assert.match(source, /const removeClientCompany = async \(client: ClientCompany\)/);
+  assert.match(source, /taskBelongsToClient\(task, client\)/);
+  assert.match(source, /delete nextFees\[String\(client\.id\)\]/);
+  assert.match(source, /onDeleteClient=\{removeClientCompany\}/);
+  assert.match(source, /transaction\.set\(stateRef/);
+  assert.match(source, /transaction\.set\(financeRef/);
+});
+
+test("owner can edit and permanently delete calendar tasks", () => {
+  assert.match(source, /function CalendarTaskEditModal/);
+  assert.match(source, /onEditTask=\{saveCalendarTask\}/);
+  assert.match(source, /onDeleteTask=\{deleteCalendarTask\}/);
+  assert.match(source, /calendar-task-edit/);
+  assert.match(source, /calendar-task-delete/);
+  assert.match(source, /calendarOverride: Boolean\(task\.planItemKey\)/);
+  assert.match(source, /suppressedPlanItemKeys/);
+  assert.match(source, /remoteSuppressed\.add\(selected\.planItemKey\)/);
+});
+
+test("reports use live company, employee, task and finance data", () => {
+  assert.match(source, /function ReportsPage\(\{ tasks, clients, team, transactions \}/);
+  assert.match(source, /"general" \| "company" \| "employee"/);
+  assert.match(source, /Firma Odaklı/);
+  assert.match(source, /Çalışan Odaklı/);
+  assert.match(source, /taskBelongsToClient\(task, selectedCompany\)/);
+  assert.match(source, /const completionRate = scopedTasks\.length/);
+  assert.match(source, /const exportReport = \(\) => downloadCsvFile/);
+  assert.match(source, /Detaylı Aktivite Raporu/);
+});
+
+test("finance chart uses saved transactions and transactions are editable", () => {
+  assert.match(source, /function FinanceTransactionModal\(\{ item, onClose, onSave \}/);
+  assert.match(source, /item \? "İşlemi Düzenle" : "Yeni Gelir \/ Gider"/);
+  assert.match(source, /const cashFlow = \[\.\.\.transactions\]/);
+  assert.match(source, /points=\{chartPoints\(\(row\) => row\.balance\)\}/);
+  assert.match(source, /işlemini düzenle/);
+  assert.match(source, /items\.map\(\(existing\) => existing\.id === item\.id \? item : existing\)/);
+});
+
+test("owner overview uses live weekly task and monthly finance data", () => {
+  assert.match(source, /function OwnerDashboard\(\{[\s\S]*?transactions,/);
+  assert.match(source, /const weeklyProgress = dashboardWeekDates\.map/);
+  assert.match(source, /taskOnDashboardDay/);
+  assert.match(source, /const todayTasks = tasks/);
+  assert.match(source, /const monthlyNet = transactions/);
+  assert.match(source, /value=\{tl\(monthlyNet\)\}/);
+  assert.match(source, /row\.completed\}\/\{row\.total/);
+  assert.match(source, /transactions=\{transactions\}/);
+});
+
 test("overdue work alerts the owner every day until completion", () => {
   assert.match(source, /dedupeKey = `overdue:\$\{task\.id\}:\$\{today\}`/);
   assert.match(source, /Görev tamamlanana kadar günlük hatırlatma gönderilir/);
