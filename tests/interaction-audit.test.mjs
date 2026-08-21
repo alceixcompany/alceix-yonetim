@@ -234,6 +234,12 @@ test("finance chart uses saved transactions and transactions are editable", () =
   assert.match(source, /points=\{chartPoints\(\(row\) => row\.balance\)\}/);
   assert.match(source, /işlemini düzenle/);
   assert.match(source, /items\.map\(\(existing\) => existing\.id === item\.id \? item : existing\)/);
+  assert.match(source, /label="Toplam Gelir"/);
+  assert.match(source, /label="Toplam Gider"/);
+  assert.match(source, /label="Net Kâr"/);
+  assert.match(source, /<circle cx=\{chartX\(index\)\} cy=\{chartY\(row\.balance\)\}/);
+  assert.match(source, /cash-flow-summary/);
+  assert.match(source, /\["Genel Bakış", "Haftalık Takvim", "Video Edit", "Yazılım"\]\.includes\(page\)/);
 });
 
 test("owner overview uses live weekly task and monthly finance data", () => {

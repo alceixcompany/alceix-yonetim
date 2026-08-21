@@ -3000,8 +3000,9 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
   const chartMin = Math.min(...chartValues, 0);
   const chartMax = Math.max(...chartValues, 1);
   const chartY = (value: number) => 195 - ((value - chartMin) / Math.max(1, chartMax - chartMin)) * 170;
+  const chartX = (index: number) => chartRows.length === 1 ? 350 : (index / (chartRows.length - 1)) * 700;
   const chartPoints = (value: (row: (typeof chartRows)[number]) => number) => chartRows
-    .map((row, index) => `${chartRows.length === 1 ? 350 : (index / (chartRows.length - 1)) * 700},${chartY(value(row))}`)
+    .map((row, index) => `${chartX(index)},${chartY(value(row))}`)
     .join(" ");
   const saveTransaction = (item: FinanceTransaction) => setTransactions((items) =>
     items.some((existing) => existing.id === item.id)
@@ -3022,12 +3023,33 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
           <Plus size={18} /> Yeni İşlem
         </button>
       </div>
-      <div className="kpi-grid">
+      <div className="kpi-grid finance-kpi-grid">
         <Kpi
           label="Banka + Kasa"
           value={tl(balance)}
           note="Güncel bakiye"
           icon={<CircleDollarSign />}
+        />
+        <Kpi
+          label="Toplam Gelir"
+          value={tl(paidIncome)}
+          note={`${transactions.filter((item) => item.type === "Gelir" && item.status === "Ödendi").length} ödenmiş gelir`}
+          tone="green"
+          icon={<TrendingUp />}
+        />
+        <Kpi
+          label="Toplam Gider"
+          value={tl(paidExpense)}
+          note={`${transactions.filter((item) => item.type === "Gider" && item.status === "Ödendi").length} ödenmiş gider`}
+          tone="red"
+          icon={<Wallet />}
+        />
+        <Kpi
+          label="Net Kâr"
+          value={tl(balance)}
+          note={balance >= 0 ? "Gelir - gider sonucu" : "Net zarar"}
+          tone={balance >= 0 ? "green" : "red"}
+          icon={<BadgeDollarSign />}
         />
         <Kpi
           label="Beklenen Tahsilat"
@@ -3054,14 +3076,21 @@ function FinancePage({ transactions, setTransactions }: { transactions: FinanceT
         <Panel title="Nakit Akış Grafiği">
           <div className="line-chart cash-flow-chart">
             {chartRows.length === 0 ? <div className="empty-state"><p>Grafik için ödenmiş ve tarihli işlem ekleyin.</p></div> : <>
-            <svg viewBox="0 0 700 220" preserveAspectRatio="none">
+            <div className="cash-flow-scale"><span>{tl(chartMax)}</span><span>{tl(chartMin)}</span></div>
+            <svg className="cash-flow-svg" viewBox="0 0 700 220" preserveAspectRatio="none" role="img" aria-label="Tarihe göre bakiye, gelir ve gider grafiği">
               <line x1="0" y1={chartY(0)} x2="700" y2={chartY(0)} stroke="#aab5c5" strokeDasharray="8 7" />
               <polyline points={chartPoints((row) => row.balance)} fill="none" stroke="#1d6ff2" strokeWidth="5" strokeLinejoin="round" strokeLinecap="round" />
               <polyline points={chartPoints((row) => row.income)} fill="none" stroke="#1fa85b" strokeWidth="3" strokeLinejoin="round" />
               <polyline points={chartPoints((row) => -row.expense)} fill="none" stroke="#ef4444" strokeWidth="3" strokeLinejoin="round" />
+              {chartRows.map((row, index) => <g key={row.date}>
+                <circle cx={chartX(index)} cy={chartY(row.balance)} r="7" fill="#1d6ff2" />
+                <circle cx={chartX(index)} cy={chartY(row.income)} r="5" fill="#1fa85b" />
+                <circle cx={chartX(index)} cy={chartY(-row.expense)} r="5" fill="#ef4444" />
+              </g>)}
             </svg>
             <div className="chart-labels">{chartRows.map((row) => <small key={row.date}>{new Date(`${row.date}T12:00:00`).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit" })}</small>)}</div>
             <div className="chart-legend"><span className="balance">Bakiye</span><span className="income">Gelir</span><span className="expense">Gider</span></div>
+            <div className="cash-flow-summary"><span><small>Son bakiye</small><b>{tl(chartRows.at(-1)?.balance || 0)}</b></span><span><small>Grafikteki gelir</small><b>{tl(chartRows.reduce((sum, row) => sum + row.income, 0))}</b></span><span><small>Grafikteki gider</small><b>{tl(chartRows.reduce((sum, row) => sum + row.expense, 0))}</b></span></div>
             </>}
           </div>
         </Panel>
@@ -7927,7 +7956,7 @@ export default function DashboardApp({
           {content}
         </div>
       </main>
-      {role === "owner" && (
+      {role === "owner" && ["Genel Bakış", "Haftalık Takvim", "Video Edit", "Yazılım"].includes(page) && (
         <button className="floating-add" onClick={() => openTaskModal("Genel")}>
           <Plus /> Yeni Görev
         </button>
